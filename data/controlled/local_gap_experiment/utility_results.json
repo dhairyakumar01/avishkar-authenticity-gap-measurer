@@ -1,0 +1,60 @@
+{
+  "target_column": "y",
+  "class_balance_holdout_positive_pct": 0.11699657193409267,
+  "evaluation_seeds": [
+    42,
+    123,
+    999
+  ],
+  "real_benchmark_trtr": {
+    "training_samples": 36168,
+    "test_samples": 9043,
+    "balanced_accuracy_mean": 0.7073588080044537,
+    "balanced_accuracy_std": 0.0026564398133685396,
+    "macro_f1_mean": 0.738460653734902,
+    "macro_f1_std": 0.0022445118316837243,
+    "roc_auc_mean": 0.9311596964850999,
+    "roc_auc_std": 0.0007584557495967339,
+    "pr_auc_mean": 0.6238438603673602,
+    "pr_auc_std": 0.0004814258037666229
+  },
+  "synthetic_baseline_tstr": {
+    "training_samples": 500,
+    "test_samples": 9043,
+    "balanced_accuracy_mean": 0.5029040746295335,
+    "balanced_accuracy_std": 0.0,
+    "macro_f1_mean": 0.4761243308461937,
+    "macro_f1_std": 0.0,
+    "roc_auc_mean": 0.7348307850376358,
+    "roc_auc_std": 1.1102230246251565e-16,
+    "pr_auc_mean": 0.2559638354593907,
+    "pr_auc_std": 0.0
+  },
+  "synthetic_knockout_2d": {
+    "training_samples": 470,
+    "test_samples": 9043,
+    "balanced_accuracy_mean": 0.5028131077528399,
+    "balanced_accuracy_std": 0.0,
+    "macro_f1_mean": 0.4767200485381342,
+    "macro_f1_std": 0.0,
+    "roc_auc_mean": 0.7126757045642055,
+    "roc_auc_std": 1.1102230246251565e-16,
+    "pr_auc_mean": 0.23883138925011438,
+    "pr_auc_std": 0.0
+  },
+  "synthetic_knockout_1d": {
+    "training_samples": 270,
+    "test_samples": 9043,
+    "balanced_accuracy_mean": 0.5015205731919371,
+    "balanced_accuracy_std": 0.0,
+    "macro_f1_mean": 0.4739729866798294,
+    "macro_f1_std": 5.551115123125783e-17,
+    "roc_auc_mean": 0.6818508356287132,
+    "roc_auc_std": 0.0,
+    "pr_auc_mean": 0.20879111078981363,
+    "pr_auc_std": 2.7755575615628914e-17
+  },
+  "associated_drop_2d_roc_auc": 0.02215508047343029,
+  "associated_drop_1d_roc_auc": 0.05297994940892259,
+  "scientific_notes": "Downstream utility differences are reported as empirical associations under controlled data deletion. They should not be interpreted as proving a general direct causal law between all local gaps and predictive loss."
+}

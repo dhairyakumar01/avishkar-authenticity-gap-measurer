@@ -1,0 +1,126 @@
+"""
+Synthetic-Data Authenticity Gap Measurer.
+
+Core package providing:
+- Dataset preparation, profiling, and schema compatibility checks.
+- Reproducible train/holdout partitioning and tabular synthetic data generation.
+- Global statistical fidelity evaluation and sentinel analysis.
+"""
+
+from authenticity_gap.data_preparation import (
+    CompatibilityReport,
+    DataLoadingError,
+    DataPreparationError,
+    DatasetProfile,
+    SchemaCompatibilityError,
+    UnsupportedFileFormatError,
+    check_dataset_compatibility,
+    load_dataset,
+    profile_dataset,
+    validate_dataset_compatibility,
+)
+from authenticity_gap.global_fidelity import (
+    AssociationMetricResult,
+    CategoricalMetricResult,
+    FidelityError,
+    FidelityValidationError,
+    GlobalFidelityReport,
+    NumericalMetricResult,
+    SentinelAnalysisResult,
+    analyze_sentinel_column,
+    compute_association_fidelity,
+    compute_categorical_fidelity,
+    compute_numerical_fidelity,
+    equalize_samples,
+    evaluate_global_fidelity,
+)
+from authenticity_gap.synthetic_generation import (
+    DataSplitError,
+    EvaluationSplit,
+    ModelFitError,
+    SamplingError,
+    SyntheticGenerationError,
+    fit_synthesizer,
+    generate_and_validate,
+    generate_synthetic_data,
+    run_pipeline,
+    save_processed_datasets,
+    split_dataset,
+)
+from authenticity_gap.local_gap import (
+    CalibrationDiagnosticResult,
+    CandidateMiningError,
+    DiscretizationError,
+    DiscretizationSchema,
+    EvaluationError,
+    LocalGapError,
+    LocalGapReport,
+    SubgroupDefinition,
+    SubgroupMetricResult,
+    SubgroupPredicate,
+    compute_newcombe_tost_p,
+    evaluate_local_gaps,
+    fit_discretization_schema,
+    mine_candidate_subgroups,
+    newcombe_hybrid_score_interval,
+    run_calibration_resampling_diagnostic,
+    wilson_score_interval,
+)
+
+__all__ = [
+    # Data Preparation & Profiling
+    "CompatibilityReport",
+    "DataLoadingError",
+    "DataPreparationError",
+    "DatasetProfile",
+    "SchemaCompatibilityError",
+    "UnsupportedFileFormatError",
+    "check_dataset_compatibility",
+    "load_dataset",
+    "profile_dataset",
+    "validate_dataset_compatibility",
+    # Synthetic Generation & Splitting
+    "DataSplitError",
+    "EvaluationSplit",
+    "ModelFitError",
+    "SamplingError",
+    "SyntheticGenerationError",
+    "fit_synthesizer",
+    "generate_and_validate",
+    "generate_synthetic_data",
+    "run_pipeline",
+    "save_processed_datasets",
+    "split_dataset",
+    # Global Fidelity Evaluation
+    "AssociationMetricResult",
+    "CategoricalMetricResult",
+    "FidelityError",
+    "FidelityValidationError",
+    "GlobalFidelityReport",
+    "NumericalMetricResult",
+    "SentinelAnalysisResult",
+    "analyze_sentinel_column",
+    "compute_association_fidelity",
+    "compute_categorical_fidelity",
+    "compute_numerical_fidelity",
+    "equalize_samples",
+    "evaluate_global_fidelity",
+    # Local Authenticity Gap Detection
+    "CalibrationDiagnosticResult",
+    "CandidateMiningError",
+    "DiscretizationError",
+    "DiscretizationSchema",
+    "EvaluationError",
+    "LocalGapError",
+    "LocalGapReport",
+    "SubgroupDefinition",
+    "SubgroupMetricResult",
+    "SubgroupPredicate",
+    "compute_newcombe_tost_p",
+    "evaluate_local_gaps",
+    "fit_discretization_schema",
+    "mine_candidate_subgroups",
+    "newcombe_hybrid_score_interval",
+    "run_calibration_resampling_diagnostic",
+    "wilson_score_interval",
+]

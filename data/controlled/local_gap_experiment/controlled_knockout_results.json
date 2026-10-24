@@ -1,0 +1,414 @@
+{
+  "defect_a_small_2d": {
+    "subgroup": {
+      "subgroup_id": "2D_job_blue-collar__AND__marital_single",
+      "dimension": 2,
+      "description": "job=blue-collar & marital=single",
+      "training_count": 1599,
+      "training_prevalence": 0.044210351692103515,
+      "predicates": [
+        {
+          "column": "job",
+          "operator": "==",
+          "value": "blue-collar",
+          "description": "job == 'blue-collar'"
+        },
+        {
+          "column": "marital",
+          "operator": "==",
+          "value": "single",
+          "description": "marital == 'single'"
+        }
+      ]
+    },
+    "control": {
+      "subgroup": {
+        "subgroup_id": "2D_job_blue-collar__AND__marital_single",
+        "dimension": 2,
+        "description": "job=blue-collar & marital=single",
+        "training_count": 1599,
+        "training_prevalence": 0.044210351692103515,
+        "predicates": [
+          {
+            "column": "job",
+            "operator": "==",
+            "value": "blue-collar",
+            "description": "job == 'blue-collar'"
+          },
+          {
+            "column": "marital",
+            "operator": "==",
+            "value": "single",
+            "description": "marital == 'single'"
+          }
+        ]
+      },
+      "stream": "stream_a_standard",
+      "support_tier": "tier_a3_inferential",
+      "reference_count": 415,
+      "reference_prevalence": 0.04589185004976225,
+      "synthetic_count": 30,
+      "synthetic_prevalence": 0.06,
+      "absolute_difference": 0.01410814995023775,
+      "relative_representation_ratio": 1.3074216867469879,
+      "smoothed_representation_ratio": 1.325109107897322,
+      "ci_reference_prevalence": [
+        0.04176848838397372,
+        0.05040085741656493
+      ],
+      "ci_synthetic_prevalence": [
+        0.0423483564809462,
+        0.08436106312521979
+      ],
+      "ci_absolute_difference_90": [
+        -0.001563521013944514,
+        0.03436108661143382
+      ],
+      "ci_absolute_difference_95": [
+        -0.004110293077574333,
+        0.038815709684412995
+      ],
+      "ci_log_rr_wald_95": [
+        0.9126683653766196,
+        1.8729163098262553
+      ],
+      "gap_test_type": "two_proportion_score",
+      "gap_p_value_raw": 0.14526340294469708,
+      "gap_p_value_adjusted_bh": 0.14526340294469708,
+      "gap_p_value_adjusted_by": 0.14526340294469708,
+      "gap_hypothesis_rejected": false,
+      "tost_p_value_raw": 0.46744229402592974,
+      "tost_p_value_adjusted_bh": 0.46744229402592974,
+      "tost_p_value_adjusted_by": 0.46744229402592974,
+      "tost_hypothesis_rejected": false,
+      "status": "descriptive_gap_unconfirmed",
+      "flags": [],
+      "interpretation": "Large descriptive divergence, but confidence interval spans null or equivalence bounds."
+    },
+    "knockout": {
+      "subgroup": {
+        "subgroup_id": "2D_job_blue-collar__AND__marital_single",
+        "dimension": 2,
+        "description": "job=blue-collar & marital=single",
+        "training_count": 1599,
+        "training_prevalence": 0.044210351692103515,
+        "predicates": [
+          {
+            "column": "job",
+            "operator": "==",
+            "value": "blue-collar",
+            "description": "job == 'blue-collar'"
+          },
+          {
+            "column": "marital",
+            "operator": "==",
+            "value": "single",
+            "description": "marital == 'single'"
+          }
+        ]
+      },
+      "stream": "stream_a_standard",
+      "support_tier": "tier_a3_inferential",
+      "reference_count": 415,
+      "reference_prevalence": 0.04589185004976225,
+      "synthetic_count": 0,
+      "synthetic_prevalence": 0.0,
+      "absolute_difference": -0.04589185004976225,
+      "relative_representation_ratio": null,
+      "smoothed_representation_ratio": 0.02310673708038559,
+      "ci_reference_prevalence": [
+        0.04176848838397372,
+        0.05040085741656493
+      ],
+      "ci_synthetic_prevalence": [
+        0.0,
+        0.0081070551113337
+      ],
+      "ci_absolute_difference_90": [
+        -0.04964908734198098,
+        -0.03919049728134005
+      ],
+      "ci_absolute_difference_95": [
+        -0.05040085741656493,
+        -0.03679644164743659
+      ],
+      "ci_log_rr_wald_95": null,
+      "gap_test_type": "fisher_exact",
+      "gap_p_value_raw": 8.113309777788133e-10,
+      "gap_p_value_adjusted_bh": 8.113309777788133e-10,
+      "gap_p_value_adjusted_by": 8.113309777788133e-10,
+      "gap_hypothesis_rejected": true,
+      "tost_p_value_raw": 1.0,
+      "tost_p_value_adjusted_bh": 1.0,
+      "tost_p_value_adjusted_by": 1.0,
+      "tost_hypothesis_rejected": false,
+      "status": "statistically_supported_missing",
+      "flags": [],
+      "interpretation": "Complete absence in synthetic data confirmed statistically under FDR control."
+    },
+    "underrepresentation": {
+      "subgroup": {
+        "subgroup_id": "2D_job_blue-collar__AND__marital_single",
+        "dimension": 2,
+        "description": "job=blue-collar & marital=single",
+        "training_count": 1599,
+        "training_prevalence": 0.044210351692103515,
+        "predicates": [
+          {
+            "column": "job",
+            "operator": "==",
+            "value": "blue-collar",
+            "description": "job == 'blue-collar'"
+          },
+          {
+            "column": "marital",
+            "operator": "==",
+            "value": "single",
+            "description": "marital == 'single'"
+          }
+        ]
+      },
+      "stream": "stream_a_standard",
+      "support_tier": "tier_a3_inferential",
+      "reference_count": 415,
+      "reference_prevalence": 0.04589185004976225,
+      "synthetic_count": 8,
+      "synthetic_prevalence": 0.016736401673640166,
+      "absolute_difference": -0.029155448376122082,
+      "relative_representation_ratio": 0.36469224177042897,
+      "smoothed_representation_ratio": 0.38625395365897164,
+      "ci_reference_prevalence": [
+        0.04176848838397372,
+        0.05040085741656493
+      ],
+      "ci_synthetic_prevalence": [
+        0.008504452161221214,
+        0.03267394471076247
+      ],
+      "ci_absolute_difference_90": [
+        -0.03734871798294883,
+        -0.015965680824560933
+      ],
+      "ci_absolute_difference_95": [
+        -0.038541402787309866,
+        -0.012693146304813219
+      ],
+      "ci_log_rr_wald_95": [
+        0.182277414147832,
+        0.7296594140822846
+      ],
+      "gap_test_type": "two_proportion_score",
+      "gap_p_value_raw": 0.0025697481693796043,
+      "gap_p_value_adjusted_bh": 0.0025697481693796043,
+      "gap_p_value_adjusted_by": 0.0025697481693796043,
+      "gap_hypothesis_rejected": true,
+      "tost_p_value_raw": 1.0,
+      "tost_p_value_adjusted_bh": 1.0,
+      "tost_p_value_adjusted_by": 1.0,
+      "tost_hypothesis_rejected": false,
+      "status": "statistically_supported_divergence",
+      "flags": [],
+      "interpretation": "Significant prevalence shift (|\u0394p| = 0.029) outside equivalence bounds."
+    },
+    "local_detected_knockout": true,
+    "local_detected_underrep": false,
+    "global_tvd_job_shift": 0.022893617021276555,
+    "global_tvd_marital_shift": 0.035446808510638306,
+    "global_mean_tvd_shift": 0.006357446808510615,
+    "global_fidelity_detected": false
+  },
+  "defect_b_large_1d": {
+    "subgroup": {
+      "subgroup_id": "1D_housing_no",
+      "dimension": 1,
+      "description": "housing = no",
+      "training_count": 15986,
+      "training_prevalence": 0.4419929219199292,
+      "predicates": [
+        {
+          "column": "housing",
+          "operator": "==",
+          "value": "no",
+          "description": "housing == 'no'"
+        }
+      ]
+    },
+    "control": {
+      "subgroup": {
+        "subgroup_id": "1D_housing_no",
+        "dimension": 1,
+        "description": "housing = no",
+        "training_count": 15986,
+        "training_prevalence": 0.4419929219199292,
+        "predicates": [
+          {
+            "column": "housing",
+            "operator": "==",
+            "value": "no",
+            "description": "housing == 'no'"
+          }
+        ]
+      },
+      "stream": "stream_a_standard",
+      "support_tier": "tier_a3_inferential",
+      "reference_count": 4095,
+      "reference_prevalence": 0.4528364480813889,
+      "synthetic_count": 230,
+      "synthetic_prevalence": 0.46,
+      "absolute_difference": 0.007163551918611122,
+      "relative_representation_ratio": 1.0158192918192919,
+      "smoothed_representation_ratio": 1.0159839032714695,
+      "ci_reference_prevalence": [
+        0.44259925399328026,
+        0.46311369522964185
+      ],
+      "ci_synthetic_prevalence": [
+        0.4167851025299866,
+        0.5038248447069378
+      ],
+      "ci_absolute_difference_90": [
+        -0.03019393761082314,
+        0.04493367317816775
+      ],
+      "ci_absolute_difference_95": [
+        -0.0372565918484913,
+        0.05216818675086831
+      ],
+      "ci_log_rr_wald_95": [
+        0.9213289385204909,
+        1.120000458565101
+      ],
+      "gap_test_type": "two_proportion_score",
+      "gap_p_value_raw": 0.7541039011749822,
+      "gap_p_value_adjusted_bh": 0.7541039011749822,
+      "gap_p_value_adjusted_by": 0.7541039011749822,
+      "gap_hypothesis_rejected": false,
+      "tost_p_value_raw": 0.36620636115104177,
+      "tost_p_value_adjusted_bh": 0.36620636115104177,
+      "tost_p_value_adjusted_by": 0.36620636115104177,
+      "tost_hypothesis_rejected": false,
+      "status": "indeterminate_evidence",
+      "flags": [],
+      "interpretation": "Evidence inconclusive; sample size insufficient to confirm difference or practical equivalence."
+    },
+    "knockout": {
+      "subgroup": {
+        "subgroup_id": "1D_housing_no",
+        "dimension": 1,
+        "description": "housing = no",
+        "training_count": 15986,
+        "training_prevalence": 0.4419929219199292,
+        "predicates": [
+          {
+            "column": "housing",
+            "operator": "==",
+            "value": "no",
+            "description": "housing == 'no'"
+          }
+        ]
+      },
+      "stream": "stream_a_standard",
+      "support_tier": "tier_a3_inferential",
+      "reference_count": 4095,
+      "reference_prevalence": 0.4528364480813889,
+      "synthetic_count": 0,
+      "synthetic_prevalence": 0.0,
+      "absolute_difference": -0.4528364480813889,
+      "relative_representation_ratio": null,
+      "smoothed_representation_ratio": 0.0040743125048147075,
+      "ci_reference_prevalence": [
+        0.44259925399328026,
+        0.46311369522964185
+      ],
+      "ci_synthetic_prevalence": [
+        0.0,
+        0.014028039571646583
+      ],
+      "ci_absolute_difference_90": [
+        -0.4614592210736817,
+        -0.4397103285509933
+      ],
+      "ci_absolute_difference_95": [
+        -0.46311369522964185,
+        -0.43547021541505365
+      ],
+      "ci_log_rr_wald_95": null,
+      "gap_test_type": "fisher_exact",
+      "gap_p_value_raw": 6.946421620489444e-70,
+      "gap_p_value_adjusted_bh": 6.946421620489444e-70,
+      "gap_p_value_adjusted_by": 6.946421620489444e-70,
+      "gap_hypothesis_rejected": true,
+      "tost_p_value_raw": 1.0,
+      "tost_p_value_adjusted_bh": 1.0,
+      "tost_p_value_adjusted_by": 1.0,
+      "tost_hypothesis_rejected": false,
+      "status": "statistically_supported_missing",
+      "flags": [],
+      "interpretation": "Complete absence in synthetic data confirmed statistically under FDR control."
+    },
+    "underrepresentation": {
+      "subgroup": {
+        "subgroup_id": "1D_housing_no",
+        "dimension": 1,
+        "description": "housing = no",
+        "training_count": 15986,
+        "training_prevalence": 0.4419929219199292,
+        "predicates": [
+          {
+            "column": "housing",
+            "operator": "==",
+            "value": "no",
+            "description": "housing == 'no'"
+          }
+        ]
+      },
+      "stream": "stream_a_standard",
+      "support_tier": "tier_a3_inferential",
+      "reference_count": 4095,
+      "reference_prevalence": 0.4528364480813889,
+      "synthetic_count": 46,
+      "synthetic_prevalence": 0.14556962025316456,
+      "absolute_difference": -0.30726682782822434,
+      "relative_representation_ratio": 0.32146180120863665,
+      "smoothed_representation_ratio": 0.3239271232140223,
+      "ci_reference_prevalence": [
+        0.44259925399328026,
+        0.46311369522964185
+      ],
+      "ci_synthetic_prevalence": [
+        0.11094235453643539,
+        0.18871066472528478
+      ],
+      "ci_absolute_difference_90": [
+        -0.33812064269670267,
+        -0.2706031968576209
+      ],
+      "ci_absolute_difference_95": [
+        -0.34338703463775466,
+        -0.26292779467522176
+      ],
+      "ci_log_rr_wald_95": [
+        0.2458691615497003,
+        0.42029544894922594
+      ],
+      "gap_test_type": "two_proportion_score",
+      "gap_p_value_raw": 0.0,
+      "gap_p_value_adjusted_bh": 0.0,
+      "gap_p_value_adjusted_by": 0.0,
+      "gap_hypothesis_rejected": true,
+      "tost_p_value_raw": 1.0,
+      "tost_p_value_adjusted_bh": 1.0,
+      "tost_p_value_adjusted_by": 1.0,
+      "tost_hypothesis_rejected": false,
+      "status": "statistically_supported_divergence",
+      "flags": [],
+      "interpretation": "Significant prevalence shift (|\u0394p| = 0.307) outside equivalence bounds."
+    },
+    "local_detected_knockout": true,
+    "local_detected_underrep": false,
+    "global_tvd_housing_shift": 0.4221481481481482,
+    "global_mean_tvd_shift": 0.04706666666666667,
+    "global_fidelity_detected": true
+  },
+  "negative_control_false_positives": 0
+}

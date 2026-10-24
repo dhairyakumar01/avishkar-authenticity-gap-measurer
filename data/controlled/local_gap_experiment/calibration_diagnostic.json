@@ -1,0 +1,12 @@
+{
+  "num_resample_iterations": 50,
+  "num_hypotheses_per_iteration": 100,
+  "fdr_q_threshold": 0.05,
+  "mean_discoveries": 0.0,
+  "median_discoveries": 0.0,
+  "p95_discoveries": 0.0,
+  "max_discoveries": 0,
+  "empirical_max_abs_diff": 0.08800000000000002,
+  "empirical_p95_abs_diff": 0.040524,
+  "notes": "Diagnostic across 50 null resampling iterations (N=500 vs N=500). Characterizes ordinary sampling variability. Does not constitute independent external validation."
+}
