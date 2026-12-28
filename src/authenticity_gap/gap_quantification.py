@@ -202,18 +202,26 @@ def _studentized_boot_corr_diff_p(
 
         def _b_rs(x: np.ndarray, y: np.ndarray, b_count: int) -> Tuple[np.ndarray, np.ndarray]:
             n = len(x)
-            idx = rng.integers(0, n, size=(b_count, n))
-            xs, ys = x[idx], y[idx]
-            xc = xs - xs.mean(axis=1, keepdims=True)
-            yc = ys - ys.mean(axis=1, keepdims=True)
-            sx = np.std(xc, axis=1, keepdims=True)
-            sy = np.std(yc, axis=1, keepdims=True)
-            u = np.divide(xc, sx, out=np.zeros_like(xc), where=sx > 1e-12)
-            v = np.divide(yc, sy, out=np.zeros_like(yc), where=sy > 1e-12)
-            rb_arr = np.mean(u * v, axis=1)
-            psi = u * v - 0.5 * rb_arr[:, None] * (u * u + v * v)
-            seb = np.maximum(np.std(psi, axis=1, ddof=1) / math.sqrt(n), 1e-12)
-            return rb_arr, seb
+            # Chunk resamples so peak working memory stays < ~12 MB even for n >= 10,000
+            chunk = max(1, min(64, 200_000 // max(1, n)))
+            rb_parts = []
+            seb_parts = []
+            for start in range(0, b_count, chunk):
+                k = min(chunk, b_count - start)
+                idx = rng.integers(0, n, size=(k, n))
+                xs, ys = x[idx], y[idx]
+                xc = xs - xs.mean(axis=1, keepdims=True)
+                yc = ys - ys.mean(axis=1, keepdims=True)
+                sx = np.std(xc, axis=1, keepdims=True)
+                sy = np.std(yc, axis=1, keepdims=True)
+                u = np.divide(xc, sx, out=np.zeros_like(xc), where=sx > 1e-12)
+                v = np.divide(yc, sy, out=np.zeros_like(yc), where=sy > 1e-12)
+                rb_c = np.mean(u * v, axis=1)
+                psi = u * v - 0.5 * rb_c[:, None] * (u * u + v * v)
+                seb_c = np.maximum(np.std(psi, axis=1, ddof=1) / math.sqrt(n), 1e-12)
+                rb_parts.append(rb_c)
+                seb_parts.append(seb_c)
+            return np.concatenate(rb_parts), np.concatenate(seb_parts)
 
         def _run(b_count: int) -> float:
             br, bsr = _b_rs(ra, rb, b_count)
