@@ -71,79 +71,81 @@ export function openDrawer(item) {
   const content = document.getElementById("drawerDetails");
   if (!backdrop || !content || !item) return;
 
-  const ciStr = `[${item.ci_lower_95.toFixed(4)}, ${item.ci_upper_95.toFixed(4)}]`;
+  const ciLo = item.ci_lower_95 !== null && item.ci_lower_95 !== undefined && Number.isFinite(Number(item.ci_lower_95)) ? Number(item.ci_lower_95).toFixed(4) : null;
+  const ciHi = item.ci_upper_95 !== null && item.ci_upper_95 !== undefined && Number.isFinite(Number(item.ci_upper_95)) ? Number(item.ci_upper_95).toFixed(4) : null;
+  const ciStr = ciLo !== null && ciHi !== null ? `[${ciLo}, ${ciHi}]` : "Not computed";
+  const absDiff = item.absolute_difference !== null && item.absolute_difference !== undefined && Number.isFinite(Number(item.absolute_difference)) ? Number(item.absolute_difference).toFixed(4) : "Not computed";
+  const rrVal = item.relative_representation_ratio !== null && item.relative_representation_ratio !== undefined && Number.isFinite(Number(item.relative_representation_ratio)) ? Number(item.relative_representation_ratio).toFixed(3) : "Not computed";
+  const refTotalStr = item.reference_total !== null && item.reference_total !== undefined ? Number(item.reference_total).toLocaleString() : "—";
+  const synTotalStr = item.synthetic_total !== null && item.synthetic_total !== undefined ? Number(item.synthetic_total).toLocaleString() : "—";
   const rawP = formatPValue(item.gap_p_value_raw);
   const adjP = formatPValue(item.gap_p_value_adjusted_bh);
   const tostP = formatPValue(item.tost_p_value_adjusted_bh);
 
   content.innerHTML = `
     <div class="detail-item">
-      <div class="detail-label">Subgroup Identifier & Conjunction</div>
-      <div class="detail-value" style="font-size: 1.1rem; font-weight: 700;">${item.description}</div>
-      <div style="font-size: 0.8rem; color: var(--text-subtle); margin-top: 2px;">ID: ${item.id} (Dimension: ${item.dimension}D)</div>
+      <div class="detail-label">Group</div>
+      <div class="detail-value" style="font-size: 1.05rem; font-weight: 700;">${item.description}</div>
+      <div style="font-size: 0.78rem; color: var(--text-subtle); margin-top: 2px;">${item.dimension}-column group</div>
     </div>
 
     <div class="detail-item">
-      <div class="detail-label">Authenticity Classification</div>
+      <div class="detail-label">Status</div>
       <div>${getStatusBadge(item.status)}</div>
     </div>
 
     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
       <div class="detail-item">
-        <div class="detail-label">Real Holdout Count (N=9,043)</div>
-        <div class="detail-value">${item.reference_count} (${(item.reference_prevalence * 100).toFixed(2)}%)</div>
+        <div class="detail-label">Real Data (of ${refTotalStr})</div>
+        <div class="detail-value">${(item.reference_count || 0).toLocaleString()} (${((item.reference_prevalence || 0) * 100).toFixed(2)}%)</div>
       </div>
       <div class="detail-item">
-        <div class="detail-label">Synthetic Count (N=500)</div>
-        <div class="detail-value">${item.synthetic_count} (${(item.synthetic_prevalence * 100).toFixed(2)}%)</div>
+        <div class="detail-label">Synthetic Data (of ${synTotalStr})</div>
+        <div class="detail-value">${(item.synthetic_count || 0).toLocaleString()} (${((item.synthetic_prevalence || 0) * 100).toFixed(2)}%)</div>
       </div>
     </div>
 
     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
       <div class="detail-item">
-        <div class="detail-label">Absolute Difference (p_synth - p_ref)</div>
-        <div class="detail-value">${item.absolute_difference.toFixed(4)}</div>
+        <div class="detail-label">Share Difference (Synth &minus; Real)</div>
+        <div class="detail-value">${absDiff}</div>
       </div>
       <div class="detail-item">
-        <div class="detail-label">Representation Ratio (RR)</div>
-        <div class="detail-value">${item.relative_representation_ratio !== null ? item.relative_representation_ratio.toFixed(3) : "0.000"}</div>
+        <div class="detail-label">Coverage Ratio</div>
+        <div class="detail-value">${rrVal}</div>
       </div>
     </div>
 
     <div class="detail-item">
-      <div class="detail-label">95% Newcombe Hybrid Score Interval</div>
-      <div class="detail-value" style="background: var(--surface-subtle); padding: 8px 12px; border-radius: 4px;">
-        ${ciStr}
-      </div>
-      <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 4px;">
-        Asymmetric score interval safely bounded within [-1, 1].
+      <div class="detail-label">Summary</div>
+      <div style="font-size: 0.88rem; line-height: 1.5; color: var(--text-main); background: #f2efe8; padding: 12px; border-radius: 6px; border-left: 3px solid var(--primary);">
+        ${item.interpretation || 'No additional notes.'}
       </div>
     </div>
 
-    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
-      <div class="detail-item">
-        <div class="detail-label">Fisher Exact Raw P-Value</div>
-        <div class="detail-value">${rawP}</div>
-      </div>
-      <div class="detail-item">
-        <div class="detail-label">FDR Adjusted P-Value (BH q=0.05)</div>
-        <div class="detail-value" style="font-weight: 700; color: ${item.gap_p_value_adjusted_bh < 0.05 ? '#dc2626' : 'inherit'};">
-          ${adjP}
+    <details class="method-disclosure">
+      <summary>View Technical Details</summary>
+      <div class="method-disclosure-body" style="display: flex; flex-direction: column; gap: 10px;">
+        <div class="detail-item">
+          <div class="detail-label">Estimated Difference Range (95%)</div>
+          <div class="detail-value" style="font-size: 0.84rem;">${ciStr}</div>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+          <div class="detail-item">
+            <div class="detail-label">Raw Evidence Score</div>
+            <div class="detail-value" style="font-size: 0.84rem;">${rawP}</div>
+          </div>
+          <div class="detail-item">
+            <div class="detail-label">Adjusted Evidence Score</div>
+            <div class="detail-value" style="font-size: 0.84rem; font-weight: 700; color: ${item.gap_p_value_adjusted_bh < 0.05 ? '#92201b' : 'inherit'};">${adjP}</div>
+          </div>
+        </div>
+        <div class="detail-item">
+          <div class="detail-label">Similarity Check Score</div>
+          <div class="detail-value" style="font-size: 0.84rem;">${tostP} (Matched: ${item.tost_hypothesis_rejected ? 'Yes' : 'No'})</div>
         </div>
       </div>
-    </div>
-
-    <div class="detail-item">
-      <div class="detail-label">TOST Equivalence P-Value (margin ±1.5%)</div>
-      <div class="detail-value">${tostP} (Equivalence Confirmed: ${item.tost_hypothesis_rejected ? 'Yes' : 'No'})</div>
-    </div>
-
-    <div class="detail-item">
-      <div class="detail-label">Statistical Interpretation</div>
-      <div style="font-size: 0.88rem; line-height: 1.5; color: var(--text-main); background: #f8fafc; padding: 12px; border-radius: 6px; border-left: 3px solid var(--primary);">
-        ${item.interpretation || 'No special interpretation flag.'}
-      </div>
-    </div>
+    </details>
   `;
 
   backdrop.classList.add("open");

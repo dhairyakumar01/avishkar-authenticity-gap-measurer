@@ -1,41 +1,454 @@
 """
 Flask REST API route blueprints for Avishkar web application.
+Supports multi-session dataset upload, interactive schema validation,
+and real-time local gap analysis.
 """
 
 from __future__ import annotations
 
-from flask import Blueprint, jsonify, request, send_file
+import io
+import json
+from pathlib import Path
+from flask import Blueprint, jsonify, request, send_file, Response
 
 from authenticity_gap.web import services
+from authenticity_gap.web.json_utils import sanitize_for_json
 
 api_bp = Blueprint("api", __name__, url_prefix="/api")
 
 
+# ---------------------------------------------------------------------------
+# Session & Ingestion Management Endpoints
+# ---------------------------------------------------------------------------
+
+@api_bp.route("/audit/sessions", methods=["GET"])
+def list_audit_sessions():
+    """List all available benchmark and user-created audit sessions."""
+    return jsonify({
+        "active_session_id": services.get_active_session_id(),
+        "sessions": services.get_audit_sessions_list(),
+    })
+
+
+@api_bp.route("/audit/switch/<session_id>", methods=["POST"])
+def switch_active_session(session_id: str):
+    """Switch active session context for the UI."""
+    if str(session_id).lower() in ["none", "null", "reset", "clear"]:
+        services.set_active_session_id(None)
+        return jsonify({
+            "status": "success",
+            "active_session_id": None,
+            "session": "None",
+        })
+    success = services.set_active_session_id(session_id)
+    if not success:
+        return jsonify({"error": True, "message": f"Session '{session_id}' not found."}), 404
+    active_sess = services.get_session(session_id)
+    return jsonify({
+        "status": "success",
+        "active_session_id": services.get_active_session_id(),
+        "session": active_sess["name"] if active_sess else "Unknown",
+    })
+
+
+@api_bp.route("/audit/reset", methods=["POST"])
+def reset_workspace():
+    """Reset workspace to clean empty initial state with no active session."""
+    services.set_active_session_id(None)
+    return jsonify({
+        "status": "success",
+        "active_session_id": None,
+        "message": "Workspace reset to clean initial state.",
+    })
+
+
+
+@api_bp.route("/audit/upload", methods=["POST"])
+def upload_datasets():
+    """
+    Upload real reference and synthetic datasets.
+    Accepts multipart/form-data:
+    - real_file: FileStorage
+    - synth_file: FileStorage
+    - audit_name: Optional[str]
+    - domain: Optional[str]
+    - source_info: Optional[str] (JSON or label)
+    - real_delimiter: Optional[str]
+    - synth_delimiter: Optional[str]
+    - is_holdout_established: Optional[bool]
+    """
+    real_file = request.files.get("real_file")
+    cached_ref_path = request.form.get("cached_reference_path")
+    synth_file = request.files.get("synth_file")
+
+    if not synth_file or not synth_file.filename:
+        return jsonify({"error": True, "message": "Synthetic dataset file ('synth_file') must be provided."}), 400
+
+    if not real_file and not cached_ref_path:
+        return jsonify({"error": True, "message": "A reference dataset must be provided (either 'real_file' or 'cached_reference_path')."}), 400
+
+    if real_file:
+        if not real_file.filename:
+            return jsonify({"error": True, "message": "Reference file must have a non-empty filename."}), 400
+        real_filename = real_file.filename
+        real_bytes = real_file.read()
+    else:
+        from authenticity_gap.web import huggingface_service
+        p = Path(cached_ref_path).resolve()
+        cache_root = huggingface_service.CACHE_DIR.resolve()
+        if not str(p).startswith(str(cache_root)) or not p.is_file():
+            return jsonify({"error": True, "message": "Invalid or expired cached reference dataset path."}), 400
+        real_filename = request.form.get("cached_reference_filename") or p.name
+        real_bytes = p.read_bytes()
+
+    audit_name = request.form.get("audit_name", "")
+    domain = request.form.get("domain", "")
+    source_info_raw = request.form.get("source_info")
+    source_info = None
+    if source_info_raw:
+        try:
+            source_info = json.loads(source_info_raw)
+        except Exception:
+            source_info = {"source": source_info_raw}
+
+    real_delim = request.form.get("real_delimiter") or None
+    synth_delim = request.form.get("synth_delimiter") or None
+    is_holdout = request.form.get("is_holdout_established", "false").lower() in ["true", "1", "yes"]
+
+    try:
+        synth_bytes = synth_file.read()
+
+        ingest_res = services.create_and_ingest_custom_audit(
+            audit_name=audit_name,
+            real_file_bytes=real_bytes,
+            real_filename=real_filename,
+            synth_file_bytes=synth_bytes,
+            synth_filename=synth_file.filename,
+            domain=domain,
+            source_info=source_info,
+            real_delimiter=real_delim,
+            synth_delimiter=synth_delim,
+            is_holdout_established=is_holdout,
+        )
+        return jsonify(ingest_res), 201
+    except ValueError as e:
+        return jsonify({"error": True, "message": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": True, "message": f"Failed to ingest datasets: {str(e)}"}), 500
+
+
+# ---------------------------------------------------------------------------
+# Validation & Issues Center Endpoints (Step 2 Decision Record)
+# ---------------------------------------------------------------------------
+
+@api_bp.route("/validation/report", methods=["GET"])
+def validation_report():
+    """Retrieve structured 14-case validation report for active or specified session."""
+    session_id = request.args.get("session_id") or services.get_active_session_id()
+    if not session_id:
+        return jsonify({"error": True, "message": "No active audit session selected."}), 400
+
+    try:
+        report = services.get_validation_report(session_id)
+        return jsonify({"status": "ok", "validation_report": report, **report})
+    except ValueError as e:
+        return jsonify({"error": True, "message": str(e)}), 404
+    except Exception as e:
+        return jsonify({"error": True, "message": f"Failed to retrieve validation report: {str(e)}"}), 500
+
+
+@api_bp.route("/validation/resolve/mapping", methods=["POST"])
+def resolve_column_mapping():
+    """Confirm semantic column mapping between synthetic and reference dataset."""
+    payload = request.get_json(silent=True) or {}
+    session_id = payload.get("session_id") or services.get_active_session_id()
+    mapping = payload.get("mapping", {})
+
+    if not session_id:
+        return jsonify({"error": True, "message": "Missing 'session_id'."}), 400
+    if not mapping or not isinstance(mapping, dict):
+        return jsonify({"error": True, "message": "Expected non-empty 'mapping' object."}), 400
+
+    try:
+        updated_report = services.resolve_column_mapping(session_id, mapping)
+        sess = services.get_session(session_id)
+        return jsonify({
+            "status": "resolved",
+            "validation_report": updated_report,
+            "column_mapping": sess.get("column_mapping", {}) if sess else mapping
+        })
+    except ValueError as e:
+        return jsonify({"error": True, "message": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": True, "message": f"Mapping resolution failed: {str(e)}"}), 500
+
+
+@api_bp.route("/validation/resolve/exclude", methods=["POST"])
+def resolve_exclude_column():
+    """Confirm exclusion of extra/unaligned column from comparison scope."""
+    payload = request.get_json(silent=True) or {}
+    session_id = payload.get("session_id") or services.get_active_session_id()
+    column = payload.get("column")
+
+    if not session_id or not column:
+        return jsonify({"error": True, "message": "Missing 'session_id' or 'column'."}), 400
+
+    try:
+        updated_report = services.resolve_exclude_column(session_id, column)
+        sess = services.get_session(session_id)
+        return jsonify({
+            "status": "resolved",
+            "validation_report": updated_report,
+            "excluded_columns": sess.get("excluded_columns", []) if sess else [column]
+        })
+    except ValueError as e:
+        return jsonify({"error": True, "message": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": True, "message": f"Exclusion resolution failed: {str(e)}"}), 500
+
+
+@api_bp.route("/validation/resolve/type", methods=["POST"])
+def resolve_column_type():
+    """Safely convert synthetic column data type to match reference schema."""
+    payload = request.get_json(silent=True) or {}
+    session_id = payload.get("session_id") or services.get_active_session_id()
+    column = payload.get("column")
+    target_type = payload.get("target_type") or "numeric"
+
+    if not session_id or not column:
+        return jsonify({"error": True, "message": "Missing 'session_id' or 'column'."}), 400
+
+    try:
+        updated_report = services.resolve_type_conversion(session_id, column, target_type)
+        sess = services.get_session(session_id)
+        return jsonify({
+            "status": "resolved",
+            "validation_report": updated_report,
+            "type_conversions": sess.get("type_conversions", {}) if sess else {column: target_type}
+        })
+    except ValueError as e:
+        return jsonify({"error": True, "message": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": True, "message": f"Type conversion failed: {str(e)}"}), 500
+
+
+@api_bp.route("/reference/reality", methods=["GET"])
+def get_reference_reality():
+    """Retrieve established reference reality specification, observed facts, and tier statuses."""
+    session_id = request.args.get("session_id") or services.get_active_session_id()
+    if not session_id:
+        return jsonify({"error": True, "message": "No active audit session selected."}), 400
+
+    try:
+        report = services.get_validation_report(session_id)
+        sess = services.get_session(session_id)
+        return jsonify({
+            "status": "ok",
+            "reference_reality": report.get("reference_reality", {}),
+            "tier_statuses": report.get("tier_statuses", {}),
+            "harmonization_summary": report.get("harmonization_summary", {}),
+            "transformation_audit_log": sess.get("transformation_audit_log", []) if sess else [],
+        })
+    except ValueError as e:
+        return jsonify({"error": True, "message": str(e)}), 404
+    except Exception as e:
+        return jsonify({"error": True, "message": f"Failed to retrieve reference reality: {str(e)}"}), 500
+
+
+@api_bp.route("/reference/metadata", methods=["POST"])
+def update_reference_metadata():
+    """Update reference reality declared metadata (population context, licensing, sampling)."""
+    payload = request.get_json(silent=True) or {}
+    session_id = payload.get("session_id") or services.get_active_session_id()
+    metadata = payload.get("metadata", {})
+
+    if not session_id:
+        return jsonify({"error": True, "message": "Missing 'session_id'."}), 400
+
+    try:
+        updated_report = services.update_reference_metadata(session_id, metadata)
+        return jsonify({
+            "status": "updated",
+            "validation_report": updated_report,
+            "reference_reality": updated_report.get("reference_reality", {}),
+        })
+    except ValueError as e:
+        return jsonify({"error": True, "message": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": True, "message": f"Failed to update reference metadata: {str(e)}"}), 500
+
+
+@api_bp.route("/validation/revalidate", methods=["POST"])
+def revalidate_datasets():
+    """Recalculate 14-case validation rules and analysis readiness."""
+    payload = request.get_json(silent=True) or {}
+    session_id = payload.get("session_id") or services.get_active_session_id()
+
+    if not session_id:
+        return jsonify({"error": True, "message": "Missing 'session_id'."}), 400
+
+    try:
+        updated_report = services.revalidate_session(session_id)
+        return jsonify({"status": "revalidated", "validation_report": updated_report})
+    except ValueError as e:
+        return jsonify({"error": True, "message": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": True, "message": f"Revalidation failed: {str(e)}"}), 500
+
+
+@api_bp.route("/validation/replace-dataset", methods=["POST"])
+def replace_dataset():
+    """Safely replace a dataset in the active session, creating a new dataset version."""
+    session_id = request.form.get("session_id") or services.get_active_session_id()
+    role = request.form.get("role")  # "real" or "synthetic"
+    file = request.files.get("file")
+
+    if not session_id or not role or not file or not file.filename:
+        return jsonify({"error": True, "message": "Requires 'session_id', 'role' ('real'/'synthetic'), and 'file'."}), 400
+
+    try:
+        file_bytes = file.read()
+        res = services.replace_session_dataset(session_id, role, file_bytes, file.filename)
+        return jsonify(res)
+    except ValueError as e:
+        return jsonify({"error": True, "message": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": True, "message": f"Dataset replacement failed: {str(e)}"}), 500
+
+
+# ---------------------------------------------------------------------------
+# Dynamic Public Reference Discovery (Hugging Face Hub Integration)
+# ---------------------------------------------------------------------------
+
+@api_bp.route("/public-datasets/search", methods=["GET"])
+def search_public_datasets():
+    """Dynamically query Hugging Face Hub for public tabular reference datasets."""
+    domain = request.args.get("domain", "General")
+    query = request.args.get("query")
+    limit = int(request.args.get("limit", 15))
+
+    try:
+        from authenticity_gap.web import huggingface_service
+        candidates = huggingface_service.search_public_tabular_datasets(
+            domain=domain, query=query, limit=limit
+        )
+        return jsonify({
+            "status": "success",
+            "domain": domain,
+            "count": len(candidates),
+            "candidates": candidates,
+        })
+    except Exception as e:
+        return jsonify({"error": True, "message": f"Dataset discovery failed: {str(e)}"}), 502
+
+
+@api_bp.route("/public-datasets/inspect", methods=["GET"])
+def inspect_public_dataset():
+    """Inspect files in a Hugging Face repository to check available tabular formats and size limits."""
+    repo_id = request.args.get("repo_id")
+    if not repo_id or repo_id.strip() in ("", "undefined", "null"):
+        return jsonify({"error": True, "message": "Missing or invalid 'repo_id' query parameter."}), 400
+
+    try:
+        from authenticity_gap.web import huggingface_service
+        inspection = huggingface_service.inspect_repository_files(repo_id=repo_id)
+        return jsonify({
+            "status": "success",
+            "inspection": inspection,
+        })
+    except Exception as e:
+        return jsonify({"error": True, "message": f"Failed to inspect repository: {str(e)}"}), 500
+
+
+@api_bp.route("/public-datasets/retrieve", methods=["POST"])
+def retrieve_public_dataset():
+    """Safely download selected tabular reference data file from Hugging Face Hub."""
+    payload = request.get_json(silent=True) or {}
+    repo_id = payload.get("repo_id")
+    file_path = payload.get("file_path")
+
+    if not repo_id:
+        return jsonify({"error": True, "message": "Missing 'repo_id' in request body."}), 400
+
+    try:
+        from authenticity_gap.web import huggingface_service
+        file_bytes, filename, metadata = huggingface_service.retrieve_reference_dataset_file(
+            repo_id=repo_id, file_path=file_path
+        )
+        return jsonify({
+            "status": "success",
+            "filename": filename,
+            "size_bytes": len(file_bytes),
+            "metadata": metadata,
+        })
+    except Exception as e:
+        return jsonify({"error": True, "message": f"Dataset retrieval failed: {str(e)}"}), 500
+
+
+@api_bp.route("/audit/run", methods=["POST"])
+def run_audit():
+    """
+    Execute full scientific evaluation on the active session's uploaded datasets.
+    Accepts JSON body:
+    - session_id: Optional[str]
+    - column_mapping: Optional[Dict[str, str]]
+    - max_dimension: Optional[int] (1 or 2)
+    - min_support: Optional[int]
+    - equivalence_delta: Optional[float]
+    - target_column: Optional[str]
+    """
+    payload = request.get_json(silent=True) or {}
+    session_id = payload.get("session_id") or request.args.get("session_id") or services.get_active_session_id()
+
+    col_mapping = payload.get("column_mapping")
+    max_dim = int(payload.get("max_dimension", 2))
+    min_supp = int(payload.get("min_support", 10))
+    eq_delta = float(payload.get("equivalence_delta", 0.015))
+    target_col = payload.get("target_column") or None
+
+    try:
+        res = services.execute_audit_analysis(
+            session_id=session_id,
+            column_mapping=col_mapping,
+            max_dimension=max_dim,
+            min_support=min_supp,
+            equivalence_delta=eq_delta,
+            target_column=target_col,
+        )
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"error": True, "message": f"Audit execution failed: {str(e)}"}), 500
+
+
+@api_bp.route("/audit/status", methods=["GET"])
+def audit_status():
+    """Retrieve audit execution lifecycle state, progress, and error status."""
+    session_id = request.args.get("session_id") or services.get_active_session_id()
+    return jsonify(services.get_audit_status(session_id))
+
+
+# ---------------------------------------------------------------------------
+# Core Analysis & Presentation Endpoints (Session-Aware)
+# ---------------------------------------------------------------------------
+
 @api_bp.route("/dataset/provenance", methods=["GET"])
 def dataset_provenance():
     """Dataset sample sizes, dimensions, and split validation status."""
-    return jsonify(services.get_dataset_provenance())
+    session_id = request.args.get("session_id")
+    return jsonify(services.get_dataset_provenance(session_id))
 
 
 @api_bp.route("/overview/kpis", methods=["GET"])
 def overview_kpis():
     """Summary counts of candidate subgroups across classification statuses."""
-    return jsonify(services.get_overview_kpis())
+    session_id = request.args.get("session_id")
+    return jsonify(services.get_overview_kpis(session_id))
 
 
 @api_bp.route("/local-gaps", methods=["GET"])
 def local_gaps():
-    """
-    Search, filter, sort, and paginate candidate subgroups.
-    Query parameters:
-    - status: comma-separated statuses (or 'all')
-    - dimension: 1 or 2
-    - search: text search query
-    - sort_by: column name
-    - sort_order: 'asc' or 'desc'
-    - page: page integer (1-indexed)
-    - page_size: items per page
-    """
+    """Search, filter, sort, and paginate candidate subgroups."""
+    session_id = request.args.get("session_id")
     status_filter = request.args.get("status", "all")
     dimension_arg = request.args.get("dimension")
     dimension_filter = int(dimension_arg) if dimension_arg and dimension_arg.isdigit() else None
@@ -46,6 +459,7 @@ def local_gaps():
     page_size = int(request.args.get("page_size", 25))
 
     results = services.get_local_gaps(
+        session_id=session_id,
         status_filter=status_filter,
         dimension_filter=dimension_filter,
         search_query=search_query,
@@ -60,16 +474,38 @@ def local_gaps():
 @api_bp.route("/local-gaps/<path:subgroup_id>", methods=["GET"])
 def local_gap_detail(subgroup_id: str):
     """Retrieve full statistical report for a single subgroup conjunction."""
-    detail = services.get_local_gap_by_id(subgroup_id)
+    session_id = request.args.get("session_id")
+    detail = services.get_local_gap_by_id(session_id, subgroup_id)
     if not detail:
         return jsonify({"error": True, "message": f"Subgroup '{subgroup_id}' not found."}), 404
     return jsonify(detail)
 
 
+@api_bp.route("/local-reality-coverage/summary", methods=["GET"])
+def local_reality_coverage_summary():
+    """Retrieve high-level Local Reality Coverage overview, flagged cards, and charts for Module 2."""
+    session_id = request.args.get("session_id")
+    summary = services.get_local_reality_coverage_summary(session_id)
+    if summary is None:
+        return jsonify({"error": True, "message": "No active session or data available."}), 404
+    return jsonify(summary)
+
+
+@api_bp.route("/authenticity-gap/summary", methods=["GET"])
+def authenticity_gap_summary():
+    """Retrieve Module 3 Authenticity Gap Quantification overview, findings, and distribution charts."""
+    session_id = request.args.get("session_id")
+    summary = services.get_authenticity_gap_quantification_summary(session_id)
+    if summary is None:
+        return jsonify({"error": True, "message": "No active session or data available."}), 404
+    return jsonify(summary)
+
+
 @api_bp.route("/controlled-experiments/knockouts", methods=["GET"])
 def controlled_knockouts():
-    """Pre-computed ground truth Defect A and Defect B experimental recovery data."""
-    data = services.get_controlled_knockouts()
+    """Ground truth Defect A and Defect B experimental recovery data."""
+    session_id = request.args.get("session_id")
+    data = services.get_controlled_knockouts(session_id)
     if not data:
         return jsonify({"error": True, "message": "Knockout experiment results not found."}), 404
     return jsonify(data)
@@ -78,16 +514,103 @@ def controlled_knockouts():
 @api_bp.route("/controlled-experiments/utility", methods=["GET"])
 def controlled_utility():
     """Downstream predictive utility (TSTR vs TRTR) evaluation results."""
-    data = services.get_utility_results()
+    session_id = request.args.get("session_id")
+    data = services.get_utility_results(session_id)
     if not data:
         return jsonify({"error": True, "message": "Downstream utility results not found."}), 404
     return jsonify(data)
 
 
+@api_bp.route("/downstream-utility/evaluate", methods=["POST"])
+def evaluate_downstream_utility():
+    """Execute ad-hoc Module 4 downstream utility evaluation on active session datasets."""
+    payload = request.get_json(silent=True) or {}
+    session_id = payload.get("session_id") or request.args.get("session_id") or services.get_active_session_id()
+    session = services.get_session(session_id)
+    if not session:
+        return jsonify({"error": True, "message": f"Session '{session_id}' not found."}), 404
+
+    real_df = session.get("harmonized_real_df") if session.get("harmonized_real_df") is not None else session.get("real_df")
+    synth_df = session.get("harmonized_synth_df") if session.get("harmonized_synth_df") is not None else session.get("synth_df")
+    if real_df is None or synth_df is None:
+        return jsonify({"error": True, "message": "Datasets not loaded for this session."}), 400
+
+    target_col = payload.get("target_column") or session.get("target_column") or (session.get("config") or {}).get("target_column")
+    if not target_col:
+        return jsonify({"error": True, "message": "No target column specified for downstream evaluation."}), 400
+
+    import math as _math
+
+    def _parse_test_size(raw: Any) -> float:
+        if raw is None:
+            return 0.2
+        if isinstance(raw, bool):
+            raise ValueError("test_size must be a numeric value between 0.05 and 0.50, not a boolean.")
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            raise ValueError(f"Invalid test_size {raw!r}: must be a numeric value between 0.05 and 0.50.")
+        if not _math.isfinite(val):
+            raise ValueError(f"Invalid test_size {raw!r}: must be finite (NaN/Infinity not allowed).")
+        if not (0.05 <= val <= 0.50):
+            raise ValueError(f"test_size must be between 0.05 and 0.50 (got {val}).")
+        return val
+
+    def _parse_random_state(raw: Any) -> int:
+        if raw is None:
+            return 42
+        if isinstance(raw, bool):
+            raise ValueError("random_state must be a non-negative integer, not a boolean.")
+        if isinstance(raw, float):
+            if not _math.isfinite(raw) or not raw.is_integer():
+                raise ValueError(f"Invalid random_state {raw!r}: must be a non-negative integer.")
+            val = int(raw)
+        elif isinstance(raw, int):
+            val = raw
+        elif isinstance(raw, str):
+            s = raw.strip()
+            try:
+                val = int(s)
+            except ValueError:
+                raise ValueError(f"Invalid random_state {raw!r}: must be a non-negative integer.")
+        else:
+            raise ValueError(f"Invalid random_state {raw!r}: must be a non-negative integer.")
+        if val < 0:
+            raise ValueError(f"random_state must be non-negative (got {val}).")
+        return val
+
+    classifier_family = payload.get("classifier_family") or payload.get("model_family") or "RandomForest"
+    positive_label = payload.get("positive_label")
+    try:
+        test_size = _parse_test_size(payload.get("test_size"))
+        random_state = _parse_random_state(payload.get("random_state"))
+    except ValueError as param_err:
+        return jsonify({"error": True, "message": str(param_err)}), 400
+    provenance_metadata = payload.get("provenance_metadata")
+
+    local_report = session.get("primary_report")
+    res = services._run_utility_evaluation(
+        real_df,
+        synth_df,
+        target_column=target_col,
+        upstream_report=local_report,
+        classifier_family=classifier_family,
+        positive_label=positive_label,
+        test_size=test_size,
+        random_state=random_state,
+        provenance_metadata=provenance_metadata,
+    )
+    if res.get("error_type") == "invalid_classifier_family":
+        return jsonify({"error": True, "message": res.get("message")}), 400
+    session["utility_results"] = res
+    return jsonify(res)
+
+
 @api_bp.route("/global-fidelity/summary", methods=["GET"])
 def global_fidelity_summary():
     """Macro-level TVD, Wasserstein distance, and sentinel distribution metrics."""
-    data = services.get_global_fidelity_summary()
+    session_id = request.args.get("session_id")
+    data = services.get_global_fidelity_summary(session_id)
     if not data:
         return jsonify({"error": True, "message": "Global fidelity data not available."}), 404
     return jsonify(data)
@@ -96,19 +619,75 @@ def global_fidelity_summary():
 @api_bp.route("/data-preparation/schema", methods=["GET"])
 def data_preparation_schema():
     """Profiles, schema compatibility, and first-5-rows previews for datasets."""
-    data = services.get_data_profiles()
+    session_id = request.args.get("session_id")
+    data = services.get_data_profiles(session_id)
     return jsonify(data)
+
+
+@api_bp.route("/reports/pdf", methods=["GET"])
+def download_pdf_report():
+    """Download publication-quality PDF audit report for active or specified session."""
+    session_id = request.args.get("session_id") or services.get_active_session_id()
+    session = services.get_session(session_id)
+    if not session:
+        return jsonify({"error": True, "message": f"Session '{session_id}' not found."}), 404
+
+    try:
+        pdf_bio = services.generate_session_pdf_report(session_id)
+        if not pdf_bio:
+            return jsonify({"error": True, "message": "Failed to generate PDF report."}), 500
+
+        download_name = f"authenticheck_{session['id']}_audit_report.pdf"
+        return send_file(
+            pdf_bio,
+            mimetype="application/pdf",
+            as_attachment=True,
+            download_name=download_name,
+        )
+    except Exception as e:
+        return jsonify({"error": True, "message": f"PDF Generation Error: {str(e)}"}), 500
 
 
 @api_bp.route("/reports/download/<artifact_name>", methods=["GET"])
 def download_report(artifact_name: str):
-    """Download verified JSON research artifact file safely."""
-    path = services.get_report_file_path(artifact_name)
-    if not path or not path.exists():
-        return jsonify({"error": True, "message": f"Artifact '{artifact_name}' not available."}), 404
-    return send_file(
-        path,
-        mimetype="application/json",
-        as_attachment=True,
-        download_name=artifact_name,
-    )
+    """Download verified JSON or PDF research artifact file safely."""
+    session_id = request.args.get("session_id")
+    session = services.get_session(session_id)
+    if not session:
+        return jsonify({"error": True, "message": "No active session found for download."}), 404
+
+    if artifact_name.lower().endswith(".pdf"):
+        pdf_bio = services.generate_session_pdf_report(session_id)
+        if not pdf_bio:
+            return jsonify({"error": True, "message": "Failed to generate PDF report."}), 500
+        return send_file(
+            pdf_bio,
+            mimetype="application/pdf",
+            as_attachment=True,
+            download_name=artifact_name,
+        )
+
+    if session["type"] == "benchmark":
+        path = services.get_report_file_path(session_id, artifact_name)
+        if not path or not path.exists():
+            return jsonify({"error": True, "message": f"Artifact '{artifact_name}' not available."}), 404
+        return send_file(
+            path,
+            mimetype="application/json",
+            as_attachment=True,
+            download_name=artifact_name,
+        )
+    else:
+        # Dynamically stream custom session report
+        export_data = services.get_session_export_json(session_id)
+        if not export_data:
+            return jsonify({"error": True, "message": "Custom audit report not yet generated."}), 404
+        
+        clean_export = sanitize_for_json(export_data)
+        bio = io.BytesIO(json.dumps(clean_export, indent=2, allow_nan=False).encode("utf-8"))
+        return send_file(
+            bio,
+            mimetype="application/json",
+            as_attachment=True,
+            download_name=f"{session['id']}_authenticity_gap_report.json",
+        )

@@ -19,3 +19,10 @@ Thumbs.db
 htmlcov/
 *.egg-info/
 
+# Runtime-generated history, caches, uploads, scratch, and logs
+data/history/
+data/cache/
+data/test_uploads/
+scratch/
+server_*.log
+

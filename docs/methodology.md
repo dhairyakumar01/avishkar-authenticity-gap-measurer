@@ -112,5 +112,10 @@ Empirical controlled experiments demonstrate the complementary roles of local ga
 2. **Downstream Utility Associations (TSTR):**
    - Performance drops in downstream ML classifiers (Train on Synthetic, Test on Real) under controlled knockouts are reported as **empirical associations**, not universal causal laws.
    - Observational gaps between synthetic and real data reflect generative artifacts; they should not be conflated with interventional or causal effects without formal identification assumptions.
-3. **No Composite Score:**
-   - Scalar aggregations (e.g. 0–100 overall scores) mask critical local vulnerabilities and are strictly avoided. All findings are reported as interpretable subgroup profiles with explicit effect sizes and confidence intervals.
+3. **Aggregate Index Caveats (GFI):**
+   - Module 1 computes a bounded mean **Global Fidelity Index (GFI, 0–100)** strictly as an aggregate summary alongside separate worst-case, missingness, relationship, rare-category, and domain-integrity disclosures.
+   - GFI is **not** a percentage of authenticity, is sample-size dependent, excludes missingness shifts and local subgroup absence, and cannot guarantee the absence of severe defects. Module 2 reports subgroup gaps individually with explicit effect sizes, confidence intervals, and multiplicity-adjusted p-values.
+4. **Adversarial Statistical Limits (Phase 10–11):**
+   - Fixed-test-set paired bootstrap CIs for Module 4 subgroup `ΔF1` omit training-split variance (`SE_emp / SE_boot = 1.05–1.45`), causing undercoverage (`0.81–0.85`) and residual RF false positives (`0.08`) under imbalanced (`15%`) targets.
+   - Within-sample centered permutation correlation tests show FPR inflation under strong nonlinear monotonic curvature (`monotonic_exp_H0`: Pearson `0.20`, Spearman `0.12`) and miss symmetric non-monotonic relationships (`y = x²`, power `0.01–0.10`).
+   - Pairwise M1/M3 metrics cannot detect pure higher-order interactions (e.g., 3-way XOR) or tiny-minority conditional label inversions.

@@ -1,0 +1,73 @@
+{
+  "schema_version": "1.0",
+  "project": "Avishkar — Synthetic-Data Authenticity Gap Measurer",
+  "git_baseline_head": "21b6cd0801b0ae837cceacac531ca92ac8f84e24",
+  "environment": {
+    "python_required": ">=3.11",
+    "tested_python": "3.11.3",
+    "core_versions": {
+      "numpy": "2.4.6",
+      "pandas": "2.3.3",
+      "scipy": "1.17.1",
+      "scikit-learn": "1.9.1",
+      "sdv": "installed (exact version via pip list)",
+      "sdmetrics": "installed (exact version via pip list)",
+      "Flask": "3.1.3",
+      "reportlab": ">=4.0.0",
+      "pypdf": ">=4.0.0"
+    },
+    "note": "Bare 'python' on some Windows machines may resolve to Python 3.7; always use Python 3.11+ inside a virtual environment."
+  },
+  "statistical_specifications": {
+    "local_gap_fdr_q": 0.05,
+    "local_gap_tost_delta": 0.015,
+    "local_gap_min_abs_diff": 0.01,
+    "module3_numeric_effect_gate": "BH-FDR q < 0.05 AND normalized Wasserstein >= 0.15",
+    "module3_relationship_tests": {
+      "pearson": "studentized influence-function bootstrap (n_boot=299, adaptive 599)",
+      "spearman": "within-sample ranked permutation (n_perm=299, adaptive 999)",
+      "cramers_v": "nonparametric bootstrap (n_boot=300, adaptive 1000)"
+    },
+    "module4_supported_classifiers": ["RandomForest", "LogisticRegression"],
+    "module4_subgroup_gate": "delta_f1 >= 0.08 AND paired bootstrap 95% CI_low > 0 (n_boot=400, fixed held-out test rows)",
+    "gfi_formula": "100 * [1 - 0.4 * W_norm_mean - 0.3 * TVD_mean - 0.3 * CorrErr_F]",
+    "delta_sign_conventions": {
+      "overall_utility": "TSTR - TRTR (negative = synthetic lower)",
+      "subgroup_utility": "Real - Synthetic (positive = synthetic lower)"
+    }
+  },
+  "datasets_validated_offline": [
+    {"id": "bank_marketing", "domain": "Banking", "source": "UCI ML Repository", "rows": 45211, "cols": 17, "note": "Primary benchmark; bank-additional-full.csv (41188x21) is a variant, not counted separately."},
+    {"id": "adult_census", "domain": "Employment / Census", "source": "UCI ML Repository", "rows": 32561, "cols": 15, "real_sha256_16": "3319b2fef796cbf9", "synth_sha256_16": "cb883c04a957abc4"},
+    {"id": "breast_cancer_wisconsin", "domain": "Healthcare", "source": "scikit-learn / UCI", "rows": 569, "cols": 31},
+    {"id": "wine", "domain": "Food Science / Chemistry", "source": "scikit-learn / UCI", "rows": 178, "cols": 14, "note": "3-class target explicitly rejected by Module 4."},
+    {"id": "student_por", "domain": "Education", "source": "UCI ML Repository", "rows": 649, "cols": 33, "real_sha256_16": "a7594a11d7771c0e", "synth_sha256_16": "98492b01d6b48f8b"},
+    {"id": "credit_default", "domain": "Finance", "source": "UCI ML Repository", "rows": 30000, "cols": 25, "real_sha256_16": "88bd2bd25327b52a", "synth_sha256_16": "b4785b958bb525c4"},
+    {"id": "diabetic_data", "domain": "Healthcare (Clinical)", "source": "UCI ML Repository", "rows": 101766, "cols": 50, "real_sha256_16": "0689e7ec031237dc", "synth_sha256_16": "1d3b8cab34044e65"},
+    {"id": "chicago_311", "domain": "Government / Public Services", "source": "City of Chicago Open Data", "rows": 30000, "cols": 39, "real_sha256_16": "8b65e2b5514dfa5c", "synth_sha256_16": "332eddc17c45c165"},
+    {"id": "online_retail", "domain": "Retail / E-Commerce", "source": "UCI ML Repository", "rows": 541909, "cols": 8, "real_sha256_16": "c820e928a9cb01d0", "synth_sha256_16": "f04015dc90fab175"}
+  ],
+  "reproduction_commands": {
+    "install": "python -m pip install -r requirements.txt",
+    "offline_tests": "python -m pytest -k \"not huggingface_discovery\" -q -rs",
+    "js_syntax_check": "node --check static/js/app.js",
+    "launch_web_app": "python -m authenticity_gap.web.app",
+    "controlled_experiments": "python src/authenticity_gap/run_controlled_experiments.py"
+  },
+  "expected_reference_ranges": {
+    "benchmark_gfi": 86.2,
+    "offline_pytest_status": "all pass (1 live HF Hub test deselected)",
+    "production_history_pollution_during_pytest": 0,
+    "subgroup_null_fixed_split_ci_coverage_imbalanced_15pct": [0.81, 0.91],
+    "pearson_studentized_bootstrap_monotonic_exp_null_fpr": [0.00, 0.08],
+    "spearman_perm_nonlinear_null_fpr": [0.08, 0.14]
+  },
+  "known_limitations": [
+    "GFI is a mean aggregate similarity index [0,100], NOT % authenticity, and excludes missingness shifts and local subgroup absence.",
+    "Module 4 subgroup paired bootstrap CIs resample fixed held-out test records only and omit training-split variance (SE_emp/SE_boot ~1.05-1.45).",
+    "Spearman permutation test exhibits mild FPR inflation (0.10-0.12) under strong nonlinear curvature; Pearson now uses studentized influence-function bootstrap (0.015 on monotonic_exp_H0).",
+    "Pairwise M1/M3 metrics miss pure 3-way+ interactions (e.g., 3-way XOR), symmetric non-monotonic curves (y=x^2), and tiny-minority conditional label flips.",
+    "Zero exact-record overlap does not prove differential privacy or absence of near-duplicate memorization.",
+    "High-cardinality ID/free-text columns inflate TVD even on real-vs-real splits and should be excluded prior to comparison."
+  ]
+}

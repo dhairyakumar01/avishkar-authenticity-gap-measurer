@@ -1,11 +1,10 @@
 # Avishkar — Synthetic-Data Authenticity Gap Measurer
 
-[![Tests: 70 Passed](https://img.shields.io/badge/tests-70%20passed-brightgreen.svg)]()
 [![Python: 3.11](https://img.shields.io/badge/python-3.11-blue.svg)]()
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)]()
-[![Framework: Streamlit](https://img.shields.io/badge/UI-Streamlit-red.svg)]()
+[![Framework: Flask](https://img.shields.io/badge/UI-Flask-lightgrey.svg)]()
 
-> **Avishkar Research Project**: An enterprise-grade, statistically rigorous auditing and evaluation system that discovers, validates, and visualizes local representation gaps in tabular synthetic data.
+> **Avishkar Research Project**: A statistically grounded auditing and evaluation system that discovers, quantifies, and visualizes local representation gaps in tabular synthetic data.
 
 ---
 
@@ -24,7 +23,7 @@ The **Synthetic-Data Authenticity Gap Measurer** answers:
 8. **Does a detected gap affect downstream predictive utility in a real-world task?**
 
 > [!IMPORTANT]
-> **Primary System Definition:** This project is an **auditing and evaluation system**, not a generative synthesizer. It enforces a strict **zero-composite-score policy**: no arbitrary scalar 0–100 scores are manufactured.
+> **Primary System Definition:** This project is an **auditing and evaluation system**, not a generative synthesizer. Module 1 reports a bounded mean **Global Fidelity Index (GFI, 0–100)** strictly alongside separate critical-defect warnings (missingness shifts, domain-integrity violations, worst-case column/pair shifts, and rare-category omissions). **GFI is NOT a percentage of authenticity**, is sample-size dependent, and cannot rule out localized subgroup gaps or downstream utility failures.
 
 ---
 
@@ -40,6 +39,8 @@ src/authenticity_gap/
 ├── global_fidelity.py              # Module C: Marginal Wasserstein/TVD, correlation matrix shifts, sentinels
 ├── local_gap.py                    # Module D: Candidate mining, parallel inference, TOST, BH/BY FDR
 ├── pdays_experiment.py             # Controlled Experiment: Two-part semi-continuous sentinel analysis
+├── module4/                        # Authoritative Module 4 downstream utility engine (RandomForest / LogisticRegression)
+├── report/                         # Module 5 evidence-based PDF audit report generator (ReportLab)
 └── run_controlled_experiments.py   # Automated reproducible evaluation & validation benchmark
 ```
 
@@ -62,7 +63,7 @@ flowchart TD
     Holdout --> ModD
     Synth --> ModD
 
-    ModD --> App[Streamlit Interactive Dashboard\napp.py]
+    ModD --> App[Flask Web Dashboard\nauthenticity_gap/web/app.py]
     ModC --> App
 ```
 
@@ -101,8 +102,10 @@ Evaluated against the canonical **Bank Marketing Dataset** (UCI Machine Learning
    * **80% Downsampling:** Local detector recovered underrepresentation with $RR = 0.321$ and $p_{adj} \approx 0.00$.
    * **Comparison with Global Metrics:** Global TVD on `housing` shifted by $+0.4221$. Both local detection and global fidelity flag this large marginal shift.
 
-### C. Downstream Predictive Utility (TSTR Benchmark across 3 Seeds: 42, 123, 999)
-Predicting campaign subscription `y` ('yes' vs 'no') on `real_holdout.csv` using HistGradientBoosting:
+### C. Downstream Predictive Utility
+- **Precomputed Bank Marketing Benchmark Artifact (`utility_results.json`, 3 seeds: 42, 123, 999)** predicting `y` ('yes' vs 'no') on `real_holdout.csv` using `HistGradientBoosting` (`36,168` real vs `500` synthetic training rows — asymmetric training sizes; not directly comparable with custom `Module4Evaluator` runs):
+- **Custom Web Audit Module 4 Engine (`src/authenticity_gap/module4/`):** Uses `Module4Evaluator` with **only `RandomForest` and `LogisticRegression`** (`lightgbm` is not installed/supported), shared held-out real test split, independent training-only preprocessing (`StandardScaler` enabled for `LogisticRegression`), strict target/feature validation, size-matched subsampling on **both** sides, and collision-resistant provenance overlap checks. Overall utility delta reports `TSTR − TRTR`; subgroup utility gap reports `Real − Synthetic`.
+- **Custom Web Audit Discovery vs. Confirmation:** When `N_real >= max(100, 2 * max(min_support, 20))`, custom web audits split real data 50/50 into disjoint **discovery** (schema & mining) and **confirmation** (evaluation & BH/BY FDR) partitions. Smaller datasets run explicitly labeled **`EXPLORATORY — IN-SAMPLE ONLY`**.
 
 | Training Regime | Balanced Accuracy | Macro F1 | ROC-AUC | PR-AUC (Average Precision) |
 | :--- | :---: | :---: | :---: | :---: |
@@ -141,62 +144,51 @@ Predicting campaign subscription `y` ('yes' vs 'no') on `real_holdout.csv` using
 pip install -r requirements.txt
 ```
 
-### Step 2: Run the Complete Test Suite
+### Step 2: Run the Test Suite
 ```powershell
-pytest -v
+pytest -q -rs
 ```
-*(Expected output: 70 passed in ~27 seconds)*
+*(Note: `test_regression_11_huggingface_discovery_endpoints` hits live Hugging Face Hub APIs and may fail on external 5xx/network outages. Use `-k "not huggingface_discovery"` for deterministic offline execution.)*
 
 ### Step 3: Reproduce Controlled Experiments
 ```powershell
 python src/authenticity_gap/run_controlled_experiments.py
 ```
 
-### Step 4: Launch the Streamlit Dashboard Locally
+### Step 4: Launch the Flask Dashboard Locally
 ```powershell
-streamlit run app.py
+python -m authenticity_gap.web.app
 ```
+*(Served at `http://127.0.0.1:5000/`.)*
 
 ---
 
-## 7. Public Cloud Deployment Guide
+## 7. Production Deployment & Parallel Development
 
-The application is structured for instant, zero-configuration deployment to **Streamlit Community Cloud** (recommended) or any standard container/VM host (Hugging Face Spaces, Render, AWS ECS, GCP Cloud Run).
+The active web application is **Flask** (`wsgi:app`), served in production via **Gunicorn** inside Docker (compatible with Render, Railway, Fly.io, Cloud Run, and Hugging Face Spaces Docker).
 
-### Option A: Streamlit Community Cloud (Recommended Free Public Hosting)
-1. Push this repository to GitHub (public or private):
-   ```bash
-   git init
-   git add .
-   git commit -m "feat: Deploy Avishkar Synthetic-Data Authenticity Gap Measurer"
-   git branch -M main
-   git remote add origin https://github.com/<your-username>/<your-repo-name>.git
-   git push -u origin main
-   ```
-2. Navigate to [share.streamlit.io](https://share.streamlit.io/) and log in with your GitHub account.
-3. Click **"Create app"** > **"Deploy a public app from GitHub"**.
-4. Select:
-   - **Repository:** `<your-username>/<your-repo-name>`
-   - **Branch:** `main`
-   - **Main file path:** `app.py`
-5. Click **"Deploy!"**.
-   - Streamlit Cloud automatically reads `requirements.txt` and starts the application at `https://<your-subdomain>.streamlit.app`.
-   - All pre-computed artifacts in `data/controlled/` and `data/processed/` are bundled directly in the repository so startup is instantaneous without requiring regeneration.
+### Deployment Artifacts
+- `Dockerfile` & `.dockerignore` — Python 3.11-slim container running `gunicorn wsgi:app --workers 1 --threads 4 --timeout 180`
+- `render.yaml` — One-click Render Blueprint (`healthCheckPath: /api/health`, `AVISHKAR_MAX_UPLOAD_MB=50`)
+- `Procfile` — Native Python PaaS command (`web: gunicorn wsgi:app ...`)
+- `wsgi.py` — Production WSGI entrypoint with safe upload limits and JSON `413` error handling
 
-### Option B: Immediate Public Tunnel for Live Demonstration
-To share the live running application immediately over a public HTTPS tunnel:
-```powershell
-# Using LocalTunnel:
-npx -y localtunnel --port 8501
-# Or using Cloudflare Tunnel:
-cloudflared tunnel --url http://localhost:8501
-```
+> **Persistence & Security Note:** Uploaded custom audits stored in `data/history/` are **ephemeral** on free container tiers unless backed by a persistent disk volume. Do **not** upload confidential or regulated personal data to a publicly accessible demo instance.
+
+### Parallel Two-Workspace Development
+- **Main integration / deployment branch:** `main`
+- **Scientific / backend workstream:** `scientific-validation`
+- **UI/UX workstream (friend's AG workspace):** `ui-redesign`
+
+See [`docs/PARALLEL_DEVELOPMENT_AND_API_CONTRACT.md`](docs/PARALLEL_DEVELOPMENT_AND_API_CONTRACT.md) for the REST API contract and [`FRIEND_UI_UX_HANDOFF.md`](FRIEND_UI_UX_HANDOFF.md) for the quickstart handoff guide.
 
 ---
 
 ## 8. Explicit Non-Claims & Ethical Constraints
 
-1. **No Composite Authenticity Score:** Aggregating multidimensional local gaps into a single 0–100 scalar score is scientifically invalid and obscures localized failure modes.
-2. **No Causal Inferences:** Observed representation shifts reflect generator optimization characteristics, not causal mechanisms.
-3. **No Unsupported Privacy Guarantees:** Authenticity gap detection measures representation fidelity; nearest-neighbor proximity diagnostics do not guarantee formal differential privacy ($\epsilon, \delta$).
-4. **Resampling Calibration Limits:** Repeated holdout resampling characterizes empirical sampling variability under the real distribution; it does not constitute external out-of-distribution validation.
+1. **GFI Is Not "% Authenticity":** Module 1's Global Fidelity Index (0–100) is a mean aggregate similarity index over evaluated columns and pairs. It excludes missingness shifts, domain-integrity violations, and localized subgroup absence, and must not be compared across unequal sample sizes.
+2. **No Causal Inferences:** Observed representation shifts and downstream utility gaps reflect empirical associations, not causal mechanisms.
+3. **No Unsupported Privacy Guarantees:** Authenticity gap detection measures representation fidelity; zero exact record overlap does not prove formal differential privacy ($\epsilon, \delta$) or absence of non-exact memorization.
+4. **Validation Scope Limits:** Local offline validation covers **9 distinct real-world datasets across 8 independent domains** (Bank Marketing, Adult Census Income, Breast Cancer Wisconsin, Wine, Student-Por Education, Credit Default Finance, Diabetic Data Healthcare, Chicago 311 Government, and Online Retail). High-cardinality ID/free-text columns should be excluded prior to comparison, and the system does not claim universal cross-domain validity.
+5. **Subgroup Uncertainty & Coverage:** Module 4 subgroup warnings require a paired bootstrap 95% CI excluding zero (`ΔF1 ≥ 0.08` and `CI_low > 0`); CI-spanning flags are labeled exploratory. Because the bootstrap resamples fixed held-out test rows only, it omits training-split variance (`SE_emp / SE_boot = 1.05–1.45`), yielding `0.81–0.85` empirical coverage and up to `0.08` RF false-positive rate under imbalanced (`15%`) targets in controlled null simulations.
+6. **Correlation & Higher-Order Blind Spots:** The within-sample centered permutation correlation test exhibits FPR inflation under strong exponential curvature (`monotonic_exp_H0`: Pearson `0.20`, Spearman `0.12`) and quadratic dependence (Spearman `0.10`). Global pairwise checks also miss pure higher-order interactions (e.g., 3-way XOR), symmetric non-monotonic curves (`y = x²`), and tiny-minority conditional target flips.

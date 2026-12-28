@@ -4,8 +4,9 @@ Flask Application Factory for Avishkar Synthetic-Data Authenticity Gap Measurer.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
-from flask import Flask, render_template
+from flask import Flask, jsonify, render_template
 
 from authenticity_gap.web.routes import api_bp
 
@@ -23,10 +24,43 @@ def create_app(test_config: dict = None) -> Flask:
         static_url_path="/static",
     )
 
+    # Safe upload size cap (configurable via AVISHKAR_MAX_UPLOAD_MB; default 50 MB)
+    try:
+        max_upload_mb = int(os.environ.get("AVISHKAR_MAX_UPLOAD_MB", "50"))
+    except ValueError:
+        max_upload_mb = 50
+    app.config["MAX_CONTENT_LENGTH"] = max(1, max_upload_mb) * 1024 * 1024
+
     if test_config:
         app.config.update(test_config)
+        if "HISTORY_DIR" in test_config:
+            from authenticity_gap.web import services
+            services.configure_history_dir(Path(test_config["HISTORY_DIR"]) if test_config["HISTORY_DIR"] is not None else None)
+
+    is_prod = os.environ.get("AVISHKAR_ENV", "").strip().lower() == "production"
+    app.config["TEMPLATES_AUTO_RELOAD"] = not is_prod
+    app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 300 if is_prod else 0
+
+    # Enforce strict RFC 8259 JSON provider across all endpoints
+    from authenticity_gap.web.json_utils import StrictJSONProvider
+    app.json = StrictJSONProvider(app)
+
+    @app.errorhandler(413)
+    def handle_file_too_large(_err):
+        return jsonify({
+            "error": True,
+            "message": f"Uploaded payload exceeds the {max_upload_mb} MB server limit.",
+        }), 413
 
     app.register_blueprint(api_bp)
+
+    @app.route("/api/health", methods=["GET"])
+    def health_check():
+        return jsonify({
+            "status": "ok",
+            "service": "avishkar-authenticity-gap-measurer",
+            "max_upload_mb": max_upload_mb,
+        })
 
     @app.route("/")
     def index():
@@ -37,4 +71,6 @@ def create_app(test_config: dict = None) -> Flask:
 
 if __name__ == "__main__":
     app = create_app()
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    port = int(os.environ.get("PORT", "5000"))
+    debug = os.environ.get("FLASK_DEBUG", "0").strip().lower() in ("1", "true", "yes")
+    app.run(host="0.0.0.0", port=port, debug=debug)

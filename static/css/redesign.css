@@ -1,0 +1,1007 @@
+/* ==========================================================================
+   Avishkar Research Analytics Design System — Phase 7 Consolidation Layer
+   Cohesive Forest-Green & Warm-Ivory Scientific Dashboard
+   Loaded after tokens.css, layout.css, components.css, utilities.css
+   ========================================================================== */
+
+:root {
+  /* Core Neutral Palette */
+  --rd-canvas: #f7f5f0;
+  --rd-surface: #ffffff;
+  --rd-surface-muted: #f2efe8;
+  --rd-surface-hover: #ece8df;
+  --rd-border: #e2ddd3;
+  --rd-border-strong: #cfc8ba;
+
+  /* Brand & Data Semantics (Restrained, WCAG AA) */
+  --rd-sidebar: #0b2b20;
+  --rd-sidebar-elev: #143f30;
+  --rd-sidebar-border: #1d513e;
+  --rd-primary: #0e3e2d;
+  --rd-primary-hover: #14533c;
+  --rd-primary-soft: #e8f1ec;
+  --rd-primary-border: #bed4c8;
+  --rd-secondary: #0f766e;
+
+  /* Text Hierarchy */
+  --rd-ink: #14241d;
+  --rd-ink-secondary: #3c4e46;
+  --rd-ink-muted: #5d6e66;
+  --rd-ink-subtle: #788880;
+
+  /* Semantic States */
+  --rd-ok-bg: #ecf6f1;
+  --rd-ok-ink: #0a5136;
+  --rd-ok-border: #b6d8c7;
+
+  --rd-warn-bg: #fdf6e7;
+  --rd-warn-ink: #8a510c;
+  --rd-warn-border: #eed3a1;
+
+  --rd-err-bg: #fdf0ef;
+  --rd-err-ink: #92201b;
+  --rd-err-border: #f2c3bf;
+
+  --rd-info-bg: #eef4f3;
+  --rd-info-ink: #14524c;
+  --rd-info-border: #bfd8d5;
+
+  /* Spacing & Shape Scale */
+  --rd-radius-sm: 6px;
+  --rd-radius-md: 8px;
+  --rd-radius-lg: 10px;
+  --rd-shadow: 0 1px 2px rgba(20, 36, 29, 0.04);
+  --rd-shadow-hover: 0 3px 10px rgba(20, 36, 29, 0.07);
+}
+
+/* --------------------------------------------------------------------------
+   1. Base & Shell Layout
+   -------------------------------------------------------------------------- */
+html {
+  font-size: 14px;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background-color: var(--rd-canvas);
+  color: var(--rd-ink);
+  font-family: var(--font-sans);
+  line-height: 1.5;
+  min-height: 100vh;
+  overflow-x: hidden;
+}
+
+.main-wrapper {
+  background-color: var(--rd-canvas);
+  min-width: 0;
+  flex: 1;
+}
+
+.content-body {
+  max-width: 1440px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 20px 28px 36px 28px;
+}
+
+/* Unify inner container widths across ALL modules (eliminates double padding) */
+.gfi-container,
+.lrc-container,
+.agq-container,
+.mod4-container,
+.mod5-container {
+  max-width: 100% !important;
+  width: 100%;
+  margin: 0 auto;
+  padding: 0 !important;
+}
+
+/* --------------------------------------------------------------------------
+   2. Sidebar Navigation Rail (Compact, Non-Clipping, Restrained)
+   -------------------------------------------------------------------------- */
+.sidebar {
+  width: 244px;
+  background-color: var(--rd-sidebar);
+  border-right: 1px solid var(--rd-sidebar-elev);
+  height: 100vh;
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.sidebar-watermark {
+  display: none !important;
+}
+
+.sidebar-header {
+  padding: 18px 18px 14px 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+}
+
+.brand-title {
+  font-size: 1.12rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #f8faf9;
+}
+
+.brand-subtitle {
+  font-size: 0.75rem;
+  color: #9ec9b7;
+  margin-top: 2px;
+  margin-left: 34px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.sidebar-nav {
+  padding: 12px 10px;
+  gap: 2px;
+  flex: 1 1 auto;
+  overflow-y: auto;
+}
+
+.nav-section-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #7ea394;
+  padding: 14px 12px 5px 12px;
+}
+
+.nav-item {
+  padding: 8px 12px;
+  border-radius: var(--rd-radius-sm);
+  font-size: 0.88rem;
+  font-weight: 500;
+  color: #c8dcd3;
+  border: 1px solid transparent;
+  border-left: 3px solid transparent;
+  gap: 10px;
+  line-height: 1.25;
+}
+
+.nav-item svg {
+  flex-shrink: 0;
+  width: 17px;
+  height: 17px;
+  opacity: 0.88;
+}
+
+.nav-item:hover {
+  background-color: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+
+.nav-item.active {
+  background-color: var(--rd-sidebar-elev);
+  border-color: var(--rd-sidebar-border);
+  border-left-color: #6ee7b7;
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.nav-item.active svg {
+  opacity: 1;
+  color: #a7f3d0;
+}
+
+.sidebar-footer-links {
+  padding: 10px 12px 14px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+  gap: 2px;
+}
+
+.footer-link-item {
+  font-size: 0.82rem;
+  color: #93b3a5;
+  padding: 6px 10px;
+  border-radius: var(--rd-radius-sm);
+}
+
+/* --------------------------------------------------------------------------
+   3. Top Application Header (Compact, Single-Line Desktop Alignment)
+   -------------------------------------------------------------------------- */
+.app-header {
+  min-height: 54px;
+  padding: 10px 28px;
+  background-color: var(--rd-surface) !important;
+  border-bottom: 1px solid var(--rd-border);
+  gap: 12px;
+  align-items: center;
+}
+
+.header-left {
+  gap: 12px;
+  min-width: 0;
+}
+
+.view-heading {
+  font-size: 1.08rem !important;
+  font-weight: 700 !important;
+  color: var(--rd-ink);
+  letter-spacing: -0.015em;
+}
+
+.header-subtitle {
+  font-size: 0.82rem !important;
+  color: var(--rd-ink-muted) !important;
+  margin-left: 0 !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chip,
+.chip#valDatasetVersion,
+#headerDatasetVersion {
+  background-color: var(--rd-surface-muted);
+  border: 1px solid var(--rd-border);
+  color: var(--rd-ink-secondary);
+  border-radius: var(--rd-radius-sm);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 4px 10px;
+}
+
+.header-user-badge {
+  border: 1px solid var(--rd-border) !important;
+  background: var(--rd-surface) !important;
+  padding: 3px 10px 3px 4px !important;
+  font-size: 0.8rem !important;
+  color: var(--rd-ink-secondary) !important;
+}
+
+.header-user-badge span:first-child {
+  background: var(--rd-primary) !important;
+  width: 22px !important;
+  height: 22px !important;
+  font-size: 0.72rem !important;
+}
+
+/* --------------------------------------------------------------------------
+   4. Module Top Bars, Breadcrumbs & Unified Section Hierarchy
+   -------------------------------------------------------------------------- */
+.gfi-top-bar,
+.lrc-top-bar,
+.agq-top-bar {
+  padding: 0 0 12px 0;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--rd-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.gfi-breadcrumb,
+.lrc-breadcrumb,
+.agq-breadcrumb {
+  font-size: 0.82rem;
+  color: var(--rd-ink-muted);
+}
+
+.gfi-breadcrumb .current,
+.lrc-breadcrumb .current,
+.agq-breadcrumb .current {
+  color: var(--rd-ink);
+  font-weight: 600;
+}
+
+.gfi-control-group,
+.agq-control-group {
+  background: var(--rd-surface);
+  border: 1px solid var(--rd-border);
+  border-radius: var(--rd-radius-sm);
+  padding: 4px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gfi-control-group select,
+.agq-control-group select {
+  border: none;
+  background: transparent;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--rd-ink);
+  outline: none;
+  cursor: pointer;
+}
+
+.gfi-date-badge,
+.agq-date-badge,
+.gfi-duration-pill,
+.agq-duration-pill {
+  background: var(--rd-surface);
+  border: 1px solid var(--rd-border);
+  color: var(--rd-ink-muted);
+  border-radius: var(--rd-radius-sm);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  padding: 4px 10px;
+}
+
+/* Unified Page Titles (No competing oversized 2.15rem headings) */
+.gfi-title-block h1,
+.lrc-header-title h1,
+.agq-title-block h1,
+.mod-page-title {
+  font-family: var(--font-serif, "Newsreader", Georgia, serif);
+  font-size: 1.55rem !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--rd-ink) !important;
+  margin: 0 0 4px 0 !important;
+}
+
+.gfi-title-block p,
+.lrc-header-title p,
+.agq-title-block p,
+.mod-page-desc {
+  font-size: 0.9rem !important;
+  color: var(--rd-ink-muted) !important;
+  line-height: 1.48;
+  max-width: 820px;
+  margin: 0 !important;
+}
+
+.gfi-header-row,
+.lrc-header-title,
+.agq-header-row,
+.mod-page-header {
+  margin-bottom: 18px !important;
+}
+
+/* --------------------------------------------------------------------------
+   5. Unified Cards, KPIs & Surfaces (Subtle Borders, Restrained Depth)
+   -------------------------------------------------------------------------- */
+.kpi-card,
+.table-card,
+.wizard-card,
+.chart-container,
+.gfi-exec-summary-card,
+.lrc-summary-banner {
+  background-color: var(--rd-surface);
+  border: 1px solid var(--rd-border);
+  border-radius: var(--rd-radius-lg);
+  box-shadow: var(--rd-shadow);
+}
+
+.kpi-card {
+  padding: 16px 18px;
+}
+
+.kpi-card:hover {
+  transform: none;
+  box-shadow: var(--rd-shadow-hover);
+  border-color: var(--rd-border-strong);
+}
+
+.kpi-value {
+  font-size: 1.55rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.025em;
+  color: var(--rd-ink);
+}
+
+.kpi-label {
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  color: var(--rd-ink-subtle);
+}
+
+.table-card {
+  margin-bottom: 20px;
+}
+
+.chart-container {
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  height: 290px;
+}
+
+/* --------------------------------------------------------------------------
+   6. Remove Stray Blue/Purple Clashes Across Legacy Rules
+   -------------------------------------------------------------------------- */
+.search-input:focus,
+.form-input:focus,
+.form-select:focus,
+.select-filter:focus {
+  border-color: var(--rd-primary);
+  box-shadow: 0 0 0 2px rgba(14, 62, 45, 0.14);
+}
+
+.dropzone {
+  border-color: var(--rd-border-strong);
+  background-color: var(--rd-surface);
+}
+
+.dropzone:hover,
+.dropzone.dragover {
+  border-color: var(--rd-primary);
+  background-color: var(--rd-primary-soft);
+}
+
+.callout-info {
+  background-color: var(--rd-info-bg);
+  border-left: 3px solid var(--rd-secondary);
+  color: var(--rd-info-ink);
+}
+
+.callout-warning {
+  background-color: var(--rd-warn-bg);
+  border-left: 3px solid #c27803;
+  color: var(--rd-warn-ink);
+}
+
+.audit-progress-bar {
+  background-color: var(--rd-surface-muted);
+}
+
+.audit-progress-fill {
+  background: var(--rd-primary);
+}
+
+.session-badge-ref {
+  background-color: var(--rd-info-bg);
+  color: var(--rd-info-ink);
+}
+
+.session-badge-custom {
+  background-color: var(--rd-ok-bg);
+  color: var(--rd-ok-ink);
+}
+
+.filter-pill {
+  background-color: var(--rd-surface-muted);
+  border-color: var(--rd-border);
+  color: var(--rd-ink-secondary);
+}
+
+.filter-pill:hover {
+  background-color: var(--rd-surface-hover);
+}
+
+.filter-pill.active {
+  background-color: var(--rd-primary);
+  border-color: var(--rd-primary);
+  color: #ffffff;
+}
+
+/* Buttons */
+.btn,
+.gfi-btn-export,
+.agq-btn-export,
+.lrc-btn-upload {
+  border-radius: var(--rd-radius-sm);
+  font-size: 0.85rem;
+  font-weight: 600;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.btn-primary,
+.gfi-btn-export,
+.agq-btn-export {
+  background-color: var(--rd-primary);
+  border: 1px solid var(--rd-primary);
+  color: #ffffff;
+}
+
+.btn-primary:hover,
+.gfi-btn-export:hover,
+.agq-btn-export:hover {
+  background-color: var(--rd-primary-hover);
+  border-color: var(--rd-primary-hover);
+}
+
+.btn-outline,
+.lrc-btn-upload {
+  background-color: var(--rd-surface);
+  border: 1px solid var(--rd-border-strong);
+  color: var(--rd-ink);
+}
+
+.btn-outline:hover,
+.lrc-btn-upload:hover {
+  background-color: var(--rd-surface-muted);
+  border-color: var(--rd-primary-border);
+}
+
+/* --------------------------------------------------------------------------
+   7. Data Tables (Crisp Alignment, Scrollable, Compact Density)
+   -------------------------------------------------------------------------- */
+.data-table-wrapper {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+}
+
+.data-table {
+  font-size: 0.86rem;
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.data-table thead th {
+  background-color: var(--rd-surface-muted);
+  color: var(--rd-ink-secondary);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--rd-border-strong);
+  white-space: nowrap;
+}
+
+.data-table tbody td {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--rd-border);
+  color: var(--rd-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.data-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.data-table tbody tr:hover {
+  background-color: #f4f1ea;
+}
+
+.data-table .num,
+.data-table th.num-header {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* --------------------------------------------------------------------------
+   8. Module 4 — Downstream Predictive Utility (Research-Grade Grid)
+   -------------------------------------------------------------------------- */
+.mod4-section-card {
+  padding: 20px 22px;
+  margin-bottom: 20px;
+}
+
+.mod4-card-title {
+  font-family: var(--font-serif, "Newsreader", Georgia, serif);
+  font-size: 1.2rem;
+  font-weight: 600;
+  color: var(--rd-ink);
+  margin: 0 0 3px 0;
+}
+
+.mod4-card-subtitle {
+  font-size: 0.83rem;
+  color: var(--rd-ink-muted);
+  margin: 0;
+}
+
+.mod4-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.mod4-control-card {
+  background: var(--rd-surface);
+  border: 1px solid var(--rd-border);
+  border-top: 3px solid var(--rd-primary);
+  border-radius: var(--rd-radius-lg);
+  padding: 16px 18px;
+  box-shadow: var(--rd-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mod4-control-card.tone-ok { border-top-color: #0e6f4a; }
+.mod4-control-card.tone-info { border-top-color: var(--rd-secondary); }
+.mod4-control-card.tone-neutral { border-top-color: #475569; }
+.mod4-control-card.tone-warn { border-top-color: #b45309; }
+
+.mod4-control-eyebrow {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--rd-ink-subtle);
+}
+
+.mod4-control-heading {
+  font-family: var(--font-serif, "Newsreader", Georgia, serif);
+  font-size: 1.08rem;
+  font-weight: 600;
+  color: var(--rd-ink);
+  margin: 0;
+}
+
+.mod4-control-desc {
+  font-size: 0.82rem;
+  color: var(--rd-ink-muted);
+  line-height: 1.45;
+  margin: 0;
+}
+
+.mod4-kv-box {
+  margin-top: auto;
+  background: var(--rd-surface-muted);
+  border: 1px solid var(--rd-border);
+  border-radius: var(--rd-radius-sm);
+  padding: 9px 11px;
+  font-size: 0.78rem;
+  color: var(--rd-ink-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mod4-kv-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.mod4-kv-label {
+  font-weight: 600;
+  color: var(--rd-ink-secondary);
+}
+
+.mod4-failure-banner {
+  display: none;
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border-radius: var(--rd-radius-md);
+  background: var(--rd-err-bg);
+  border: 1px solid var(--rd-err-border);
+  border-left: 4px solid var(--rd-err-ink);
+  color: var(--rd-err-ink);
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+/* --------------------------------------------------------------------------
+   9. Module 5 — Audit Reporting & Methodological Guardrails
+   -------------------------------------------------------------------------- */
+.mod5-report-card {
+  padding: 20px 22px;
+  margin-bottom: 20px;
+  background: var(--rd-surface);
+  border: 1px solid var(--rd-border);
+  border-left: 4px solid var(--rd-primary);
+  border-radius: var(--rd-radius-lg);
+  box-shadow: var(--rd-shadow);
+}
+
+.mod5-report-meta-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+  flex-wrap: wrap;
+}
+
+.mod5-meta-chip {
+  background: var(--rd-surface-muted);
+  border: 1px solid var(--rd-border);
+  color: var(--rd-ink-secondary);
+  font-size: 0.76rem;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: var(--rd-radius-sm);
+}
+
+.mod5-experiments-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.mod5-exp-card {
+  background: var(--rd-surface);
+  border: 1px solid var(--rd-border);
+  border-top: 3px solid var(--rd-primary);
+  border-radius: var(--rd-radius-lg);
+  padding: 18px 20px;
+  box-shadow: var(--rd-shadow);
+}
+
+.mod5-exp-card.tone-warn {
+  border-top-color: #b45309;
+}
+
+.mod5-exp-result-box {
+  background: var(--rd-surface-muted);
+  border: 1px solid var(--rd-border);
+  border-radius: var(--rd-radius-sm);
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+
+.mod5-guardrails-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 14px;
+}
+
+.mod5-guardrail-item {
+  background: var(--rd-surface-muted);
+  border: 1px solid var(--rd-border);
+  border-radius: var(--rd-radius-md);
+  padding: 14px 16px;
+}
+
+/* --------------------------------------------------------------------------
+   10. Alert & Status Consistency
+   -------------------------------------------------------------------------- */
+.gfi-score-limitation-alert {
+  background: var(--rd-warn-bg);
+  border: 1px solid var(--rd-warn-border);
+  border-left: 3px solid #b45309;
+  color: var(--rd-ink);
+  border-radius: var(--rd-radius-md);
+  padding: 11px 14px;
+  font-size: 0.84rem;
+  line-height: 1.48;
+}
+
+.gfi-score-limitation-alert code {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  background: rgba(255, 255, 255, 0.7);
+  border: 1px solid var(--rd-warn-border);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+/* --------------------------------------------------------------------------
+   10b. Collapsible Methodology Disclosures (Clean Default View)
+   -------------------------------------------------------------------------- */
+.method-disclosure {
+  background: var(--rd-surface-muted);
+  border: 1px solid var(--rd-border);
+  border-radius: var(--rd-radius-sm);
+  padding: 0;
+  margin-top: 10px;
+  font-size: 0.82rem;
+  color: var(--rd-ink-secondary);
+}
+
+.method-disclosure > summary {
+  cursor: pointer;
+  padding: 8px 12px;
+  font-weight: 600;
+  color: var(--rd-ink-secondary);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  user-select: none;
+}
+
+.method-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.method-disclosure > summary::before {
+  content: "▸";
+  font-size: 0.78rem;
+  color: var(--rd-ink-subtle);
+  transition: transform 140ms ease;
+}
+
+.method-disclosure[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.method-disclosure > summary:hover {
+  color: var(--rd-primary);
+}
+
+.method-disclosure-body {
+  padding: 2px 12px 12px 26px;
+  line-height: 1.5;
+  color: var(--rd-ink-muted);
+  border-top: 1px solid var(--rd-border);
+  margin-top: 2px;
+  padding-top: 10px;
+}
+
+.protocol-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--rd-surface-muted);
+  border: 1px solid var(--rd-border);
+  border-left: 3px solid var(--rd-primary);
+  border-radius: var(--rd-radius-sm);
+  font-size: 0.82rem;
+  color: var(--rd-ink-secondary);
+  margin-bottom: 14px;
+}
+
+.protocol-strip code {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  background: var(--rd-surface);
+  border: 1px solid var(--rd-border);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+/* --------------------------------------------------------------------------
+   10c. Module 1 — Dataset Comparison Polish (Compact, Scannable Layout)
+   -------------------------------------------------------------------------- */
+#panel-global-fidelity .gfi-panel-card,
+#panel-global-fidelity .gfi-exec-summary-card,
+#panel-global-fidelity .gfi-summary-card {
+  background: var(--rd-surface);
+  border: 1px solid var(--rd-border);
+  border-radius: var(--rd-radius-lg);
+  box-shadow: var(--rd-shadow);
+}
+
+#panel-global-fidelity .gfi-chart-canvas-box {
+  height: 250px;
+  min-height: 230px;
+}
+
+#panel-global-fidelity .gfi-findings-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+#panel-global-fidelity .gfi-row-3col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+#panel-global-fidelity .gfi-diff-badge {
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  white-space: nowrap;
+}
+
+/* Ensure canvases always stay constrained inside containers */
+canvas {
+  max-width: 100%;
+}
+
+/* --------------------------------------------------------------------------
+   11. Responsive Breakpoints (1920 / 1366 / 1024 / 768 / Mobile)
+   -------------------------------------------------------------------------- */
+@media (min-width: 1680px) {
+  .content-body {
+    max-width: 1520px;
+    padding: 24px 36px 40px 36px;
+  }
+}
+
+@media (max-width: 1366px) {
+  .sidebar {
+    width: 228px;
+  }
+  .content-body {
+    padding: 18px 22px 32px 22px;
+  }
+  .app-header {
+    padding: 10px 22px;
+  }
+  .header-subtitle {
+    max-width: 340px;
+  }
+}
+
+@media (max-width: 1080px) {
+  .sidebar {
+    width: 204px;
+  }
+  .header-subtitle {
+    display: none;
+  }
+  .mod5-guardrails-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 860px) {
+  .mod4-controls-grid,
+  .mod5-experiments-grid,
+  .upload-grid {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+@media (max-width: 768px) {
+  body {
+    flex-direction: column;
+  }
+  .sidebar {
+    width: 100%;
+    height: auto;
+    position: relative;
+    border-right: none;
+    border-bottom: 1px solid var(--rd-sidebar-elev);
+    overflow: visible;
+  }
+  .sidebar-header {
+    padding: 12px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .brand-subtitle {
+    margin: 0;
+  }
+  .sidebar-nav {
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 8px 12px;
+    gap: 6px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .nav-section-label {
+    display: none;
+  }
+  .nav-item {
+    white-space: nowrap;
+    flex-shrink: 0;
+    border-left: 1px solid transparent;
+    border-bottom: 2px solid transparent;
+    padding: 7px 10px;
+  }
+  .nav-item.active {
+    border-left-color: var(--rd-sidebar-border);
+    border-bottom-color: #6ee7b7;
+  }
+  .sidebar-footer-links {
+    display: none;
+  }
+  .app-header {
+    padding: 10px 16px !important;
+    position: relative;
+  }
+  .content-body {
+    padding: 14px 14px 28px 14px;
+  }
+  .chart-container {
+    height: 270px;
+    padding: 12px;
+  }
+}
+
+@media (max-width: 520px) {
+  .gfi-top-bar,
+  .lrc-top-bar,
+  .agq-top-bar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .header-provenance {
+    width: 100%;
+    justify-content: space-between;
+  }
+}

@@ -59,13 +59,17 @@ from authenticity_gap.local_gap import (
     SubgroupMetricResult,
     SubgroupPredicate,
     compute_newcombe_tost_p,
+    compute_representation_gap,
+    compute_representation_metrics,
     evaluate_local_gaps,
+    extract_local_reality_coverage_findings,
     fit_discretization_schema,
     mine_candidate_subgroups,
     newcombe_hybrid_score_interval,
     run_calibration_resampling_diagnostic,
     wilson_score_interval,
 )
+from authenticity_gap.gap_quantification import quantify_authenticity_gaps
 
 __all__ = [
     # Data Preparation & Profiling

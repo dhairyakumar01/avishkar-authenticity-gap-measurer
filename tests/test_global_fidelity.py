@@ -14,8 +14,12 @@ from authenticity_gap.global_fidelity import (
     GlobalFidelityReport,
     analyze_sentinel_column,
     compute_categorical_fidelity,
+    compute_frobenius_correlation_error,
+    compute_global_fidelity_index,
+    compute_histogram_bins,
     compute_numerical_fidelity,
     equalize_samples,
+    evaluate_domain_integrity_rules,
     evaluate_global_fidelity,
 )
 
@@ -302,3 +306,188 @@ def test_integration_with_processed_holdout_and_synthetic():
     assert isinstance(report_dict, dict)
     assert "summary_statistics" in report_dict
     assert report_dict["summary_statistics"]["evaluated_numerical_columns_count"] > 0
+    assert "global_fidelity_index" in report_dict
+    assert report_dict["global_fidelity_index"]["score"] is not None
+
+
+# ============================================================================
+# 12. Global Fidelity Index (GFI) Scientific Calculations
+# ============================================================================
+
+
+def test_global_fidelity_index_identical_is_one_hundred():
+    """Identical datasets must yield GFI = 100.0 with 0.0 penalty across all components."""
+    gfi = compute_global_fidelity_index(w_norm_mean=0.0, tvd_mean=0.0, corr_err_f=0.0)
+    assert gfi["score"] == 100.0
+    assert gfi["w_norm_penalty"] == 0.0
+    assert gfi["tvd_penalty"] == 0.0
+    assert gfi["corr_err_penalty"] == 0.0
+    assert "formula" in gfi
+    assert "limitations" in gfi
+
+
+def test_global_fidelity_index_numerical_shift_penalty():
+    """W_norm shift of 0.5 with zero TVD and zero CorrErr yields 100 - (0.4 * 0.5 * 100) = 80.0."""
+    gfi = compute_global_fidelity_index(w_norm_mean=0.5, tvd_mean=0.0, corr_err_f=0.0)
+    assert gfi["score"] == 80.0
+    assert gfi["w_norm_penalty"] == 20.0
+    assert gfi["tvd_penalty"] == 0.0
+    assert gfi["corr_err_penalty"] == 0.0
+
+
+def test_global_fidelity_index_categorical_shift_penalty():
+    """TVD shift of 0.2 with zero W_norm and zero CorrErr yields 100 - (0.3 * 0.2 * 100) = 94.0."""
+    gfi = compute_global_fidelity_index(w_norm_mean=0.0, tvd_mean=0.2, corr_err_f=0.0)
+    assert gfi["score"] == 94.0
+    assert gfi["w_norm_penalty"] == 0.0
+    assert gfi["tvd_penalty"] == 6.0
+
+
+def test_global_fidelity_index_missing_components_reweighted():
+    """When numeric metrics are absent, categorical TVD is reweighted to 1.0."""
+    gfi = compute_global_fidelity_index(w_norm_mean=None, tvd_mean=0.2, corr_err_f=None)
+    # Scaled weight = 1.0, penalty = 1.0 * 0.2 * 100 = 20.0, score = 80.0
+    assert gfi["score"] == 80.0
+    assert gfi["is_partially_weighted"] is True
+    assert gfi["tvd_penalty"] == 20.0
+
+
+# ============================================================================
+# 13. Frobenius Correlation Matrix Error
+# ============================================================================
+
+
+def test_frobenius_correlation_error_identical_is_zero():
+    df = pd.DataFrame({
+        "x": [1.0, 2.0, 3.0, 4.0, 5.0],
+        "y": [2.0, 4.0, 5.0, 8.0, 10.0],
+    })
+    raw_frob, norm_frob, meta = compute_frobenius_correlation_error(df, df, ["x", "y"])
+    assert raw_frob == pytest.approx(0.0, abs=1e-6)
+    assert norm_frob == pytest.approx(0.0, abs=1e-6)
+
+
+def test_frobenius_correlation_error_detected_on_correlation_inversion():
+    """x and y have r=1.0 in real, and r=-1.0 in synthetic. Frobenius norm must reflect this."""
+    df_real = pd.DataFrame({
+        "x": [1.0, 2.0, 3.0, 4.0, 5.0],
+        "y": [1.0, 2.0, 3.0, 4.0, 5.0],
+    })
+    df_synth = pd.DataFrame({
+        "x": [1.0, 2.0, 3.0, 4.0, 5.0],
+        "y": [5.0, 4.0, 3.0, 2.0, 1.0],
+    })
+    raw_frob, norm_frob, meta = compute_frobenius_correlation_error(df_real, df_synth, ["x", "y"])
+    assert raw_frob > 1.5
+    assert norm_frob > 0.5
+
+
+def test_frobenius_correlation_error_handles_single_numeric_column():
+    """p=1 numeric column cannot form a correlation matrix; must return None without error."""
+    df = pd.DataFrame({"x": [1.0, 2.0, 3.0]})
+    raw_frob, norm_frob, meta = compute_frobenius_correlation_error(df, df, ["x"])
+    assert raw_frob is None
+    assert norm_frob is None
+
+
+# ============================================================================
+# 14. Domain Integrity Rules & Histogram Bins
+# ============================================================================
+
+
+def test_domain_integrity_rules_detects_violations():
+    real_df = pd.DataFrame({
+        "age": [25, 40, 60],
+        "duration": [120, 300, 450],
+        "contact": ["cellular", "telephone", "cellular"],
+    })
+    # Synthetic contains invalid age (-5), negative duration (-10), and unknown contact type ('alien')
+    synth_df = pd.DataFrame({
+        "age": [-5, 40, 60],
+        "duration": [-10, 300, 450],
+        "contact": ["alien", "telephone", "cellular"],
+    })
+    res = evaluate_domain_integrity_rules(real_df, synth_df)
+    assert res["total_rules"] == 3
+    assert res["with_violations"] == 3
+    assert res["passed"] == 0
+    assert res["affected_records"] > 0
+
+
+def test_histogram_bins_generation():
+    r = np.array([10.0, 20.0, 30.0, 40.0, 50.0])
+    s = np.array([15.0, 25.0, 35.0, 45.0, 55.0])
+    bins = compute_histogram_bins(r, s, num_bins=10)
+    assert len(bins["bin_centers"]) == 10
+    assert len(bins["real_density"]) == 10
+    assert len(bins["synthetic_density"]) == 10
+    assert pytest.approx(sum(bins["real_density"]), abs=1e-3) == 1.0
+    assert pytest.approx(sum(bins["synthetic_density"]), abs=1e-3) == 1.0
+
+
+# ============================================================================
+# 15. Module 1 UI Enhancement Fields & Formatter Tests
+# ============================================================================
+
+
+def test_module_1_ui_enhancements_data_structures():
+    """Verify that all new metadata, boundaries, plain-language fields and dataclass values are populated."""
+    from authenticity_gap.global_fidelity import get_validation_reliability_checks
+    from authenticity_gap.web.services import _format_global_fidelity_dict
+
+    real_df = pd.DataFrame({
+        "age": [20.0, 30.0, 40.0, 50.0],
+        "job": ["admin.", "technician", "management", "services"],
+        "duration": [100.0, 200.0, 300.0, 400.0],
+    })
+    synth_df = pd.DataFrame({
+        "age": [22.0, 32.0, 42.0, 52.0],
+        "job": ["admin.", "technician", "management", "blue-collar"],
+        "duration": [110.0, 210.0, 310.0, 410.0],
+    })
+
+    # 1. Numerical metric min/max bounds
+    num_m = compute_numerical_fidelity(real_df["age"], synth_df["age"], "age")
+    assert num_m.real_min == 20.0
+    assert num_m.real_max == 50.0
+    assert num_m.synthetic_min == 22.0
+    assert num_m.synthetic_max == 52.0
+
+    # 2. Domain integrity rules plain-language context
+    rules_res = evaluate_domain_integrity_rules(real_df, synth_df)
+    assert "rules" in rules_res
+    for r in rules_res["rules"]:
+        assert "condition_checked" in r and len(r["condition_checked"]) > 0
+        assert "why_it_matters" in r and len(r["why_it_matters"]) > 0
+        assert "eligible_records" in r
+        assert "status_label" in r
+
+    # 3. Validation and reliability plain-language explanations
+    val_checks = get_validation_reliability_checks()
+    assert len(val_checks) >= 5
+    for vc in val_checks:
+        assert "purpose" in vc and len(vc["purpose"]) > 0
+        assert "what_it_establishes" in vc and len(vc["what_it_establishes"]) > 0
+        assert "limitations" in vc and len(vc["limitations"]) > 0
+        assert "evidence" in vc and len(vc["evidence"]) > 0
+
+    # 4. Formatter creates executive_summary without requiring an unsupported GFI score
+    rep = evaluate_global_fidelity(real_df, synth_df, equalize_sample_size=False)
+    rep_dict = _format_global_fidelity_dict(rep)
+
+    assert "executive_summary" in rep_dict
+    exec_summary = rep_dict["executive_summary"]
+    assert "distributions_summary" in exec_summary
+    assert "relationships_summary" in exec_summary
+    assert "integrity_summary" in exec_summary
+    assert "methodological_boundary" in exec_summary
+    assert "Methodological Boundary:" in exec_summary["methodological_boundary"]
+    assert "Module 2" in exec_summary["methodological_boundary"]
+
+    # Verify association rows contain signed differences and plain-language metric metadata
+    for a in rep_dict["association_metrics"]:
+        assert "signed_difference" in a
+        assert "metric_label" in a
+        assert "status" in a
+
+

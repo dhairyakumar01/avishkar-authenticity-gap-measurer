@@ -21,40 +21,191 @@ export const API = {
       }
       return await response.json();
     } catch (err) {
-      console.error(`API Error on ${url}:`, err);
+      console.error(`API GET Error on ${url}:`, err);
       throw err;
     }
   },
 
-  getProvenance() {
-    return this.get("/api/dataset/provenance");
+  async postJson(url, data = {}) {
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json"
+        },
+        body: JSON.stringify(data)
+      });
+      let resJson;
+      try {
+        resJson = await response.json();
+      } catch (jsonErr) {
+        if (!response.ok) {
+          throw new Error(`HTTP error ${response.status}: Server returned non-JSON response.`);
+        }
+        throw new Error(`Malformed JSON response from server (${response.status}): ${jsonErr.message}`);
+      }
+      if (!response.ok || (resJson && resJson.error)) {
+        throw new Error(resJson?.message || `HTTP error ${response.status}`);
+      }
+      return resJson;
+    } catch (err) {
+      console.error(`API POST JSON Error on ${url}:`, err);
+      throw err;
+    }
   },
 
-  getOverviewKPIs() {
-    return this.get("/api/overview/kpis");
+  async postForm(url, formData) {
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Accept": "application/json"
+        },
+        body: formData
+      });
+      let resJson;
+      try {
+        resJson = await response.json();
+      } catch (jsonErr) {
+        if (!response.ok) {
+          throw new Error(`HTTP error ${response.status}: Server returned non-JSON response.`);
+        }
+        throw new Error(`Malformed JSON response from server (${response.status}): ${jsonErr.message}`);
+      }
+      if (!response.ok || (resJson && resJson.error)) {
+        throw new Error(resJson?.message || `HTTP error ${response.status}`);
+      }
+      return resJson;
+    } catch (err) {
+      console.error(`API POST Form Error on ${url}:`, err);
+      throw err;
+    }
   },
 
-  getLocalGaps(params) {
+  getSessions() {
+    return this.get("/api/audit/sessions");
+  },
+
+  switchSession(sessionId) {
+    return this.postJson(`/api/audit/switch/${encodeURIComponent(sessionId)}`);
+  },
+
+  resetWorkspace() {
+    return this.postJson("/api/audit/reset");
+  },
+
+  uploadDatasets(formData) {
+    return this.postForm("/api/audit/upload", formData);
+  },
+
+  runAudit(config) {
+    return this.postJson("/api/audit/run", config);
+  },
+
+  getAuditStatus(sessionId) {
+    return this.get("/api/audit/status", sessionId ? { session_id: sessionId } : {});
+  },
+
+  getProvenance(sessionId) {
+    return this.get("/api/dataset/provenance", sessionId ? { session_id: sessionId } : {});
+  },
+
+  getOverviewKPIs(sessionId) {
+    return this.get("/api/overview/kpis", sessionId ? { session_id: sessionId } : {});
+  },
+
+  getLocalGaps(params = {}) {
     return this.get("/api/local-gaps", params);
   },
 
-  getLocalGapDetail(subgroupId) {
-    return this.get(`/api/local-gaps/${encodeURIComponent(subgroupId)}`);
+  getLocalGapDetail(subgroupId, sessionId) {
+    return this.get(`/api/local-gaps/${encodeURIComponent(subgroupId)}`, sessionId ? { session_id: sessionId } : {});
   },
 
-  getControlledKnockouts() {
-    return this.get("/api/controlled-experiments/knockouts");
+  getControlledKnockouts(sessionId) {
+    return this.get("/api/controlled-experiments/knockouts", sessionId ? { session_id: sessionId } : {});
   },
 
-  getControlledUtility() {
-    return this.get("/api/controlled-experiments/utility");
+  getControlledUtility(sessionId) {
+    return this.get("/api/controlled-experiments/utility", sessionId ? { session_id: sessionId } : {});
   },
 
-  getGlobalFidelity() {
-    return this.get("/api/global-fidelity/summary");
+  evaluateDownstreamUtility(payload) {
+    return this.postJson("/api/downstream-utility/evaluate", payload);
   },
 
-  getDataPreparation() {
-    return this.get("/api/data-preparation/schema");
+  getGlobalFidelity(sessionId) {
+    return this.get("/api/global-fidelity/summary", sessionId ? { session_id: sessionId } : {});
+  },
+
+  getDataPreparation(sessionId) {
+    return this.get("/api/data-preparation/schema", sessionId ? { session_id: sessionId } : {});
+  },
+
+  searchPublicDatasets(domain, query) {
+    return this.get("/api/public-datasets/search", { domain, query });
+  },
+
+  inspectPublicDataset(repoId) {
+    return this.get("/api/public-datasets/inspect", { repo_id: repoId });
+  },
+
+  retrievePublicDataset(repoId, filePath) {
+    return this.postJson("/api/public-datasets/retrieve", { repo_id: repoId, file_path: filePath });
+  },
+
+  getValidationReport(sessionId) {
+    return this.get("/api/validation/report", sessionId ? { session_id: sessionId } : {});
+  },
+
+  resolveColumnMapping(sessionId, mapping) {
+    return this.postJson("/api/validation/resolve/mapping", { session_id: sessionId, mapping });
+  },
+
+  resolveExcludeColumn(sessionId, column) {
+    return this.postJson("/api/validation/resolve/exclude", { session_id: sessionId, column });
+  },
+
+  resolveColumnType(sessionId, column, targetType) {
+    return this.postJson("/api/validation/resolve/type", { session_id: sessionId, column, target_type: targetType });
+  },
+
+  getReferenceReality(sessionId) {
+    return this.get("/api/reference/reality", sessionId ? { session_id: sessionId } : {});
+  },
+
+  updateReferenceMetadata(sessionId, metadata) {
+    return this.postJson("/api/reference/metadata", { session_id: sessionId, metadata });
+  },
+
+  revalidateDatasets(sessionId) {
+    return this.postJson("/api/validation/revalidate", { session_id: sessionId });
+  },
+
+  replaceDataset(sessionId, role, file) {
+    const formData = new FormData();
+    formData.append("session_id", sessionId);
+    formData.append("role", role);
+    formData.append("file", file);
+    return this.postForm("/api/validation/replace-dataset", formData);
+  },
+
+  getGlobalFidelitySummary(sessionId) {
+    return this.get("/api/global-fidelity/summary", sessionId ? { session_id: sessionId } : {});
+  },
+
+  getLocalRealityCoverageSummary(sessionId) {
+    return this.get("/api/local-reality-coverage/summary", sessionId ? { session_id: sessionId } : {});
+  },
+
+  getAuthenticityGapSummary(sessionId) {
+    return this.get("/api/authenticity-gap/summary", sessionId ? { session_id: sessionId } : {});
+  },
+
+  getOverviewKpis(sessionId) {
+    return this.get("/api/overview/kpis", sessionId ? { session_id: sessionId } : {});
   }
 };
+
+
