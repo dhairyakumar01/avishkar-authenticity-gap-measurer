@@ -149,7 +149,15 @@ class CentralAuditReport:
             lines.append("\n### Data Origin & Reliability Audits")
             if prov:
                 lines.append(f"- **Data Origin Status:** `{prov.get('status')}`")
-                lines.append(f"- **Identical Records Found:** {prov.get('exact_record_overlap_count')} out of {perf.get('test_record_count_held_out')} test records (0.0% overlap)")
+                overlap_count = prov.get("exact_record_overlap_count")
+                held_out_count = perf.get("test_record_count_held_out")
+                if overlap_count is not None and held_out_count is not None and held_out_count > 0:
+                    overlap_pct_str = f"{(overlap_count / held_out_count) * 100.0:.1f}% overlap"
+                else:
+                    overlap_pct_str = "overlap % unavailable"
+                lines.append(
+                    f"- **Identical Records Found:** {overlap_count} out of {held_out_count} test records ({overlap_pct_str})"
+                )
                 lines.append("- **Important Notice on Data Origin:** Zero identical records found does **not** prove the data generator was kept separate from the test data. Generative models can approximate patterns and distributions without emitting exact verbatim copies.")
                 if prov.get('limitation_note'):
                     lines.append(f"- **Data Origin Limitation:** {prov.get('limitation_note')}")

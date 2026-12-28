@@ -813,8 +813,8 @@ def quantify_authenticity_gaps(
             if any(f.get("id") == "finding_age_groups" for f in groups_findings) and "age" in name.lower():
                 continue
 
-            ev_strength = card.get("evidence_strength", "Moderate")
-            evidence_status = "Supported" if ev_strength in ["Strong", "Moderate"] else "Needs review"
+            ev_strength = card.get("evidence_strength", "Descriptive")
+            evidence_status = "Supported" if ev_strength == "Strong" else "Needs review"
             priority = "High" if diff_pts >= 5.0 or rel_gap_pct >= 50.0 else "Medium"
             magnitude = "Large" if diff_pts >= 5.0 else ("Moderate" if diff_pts >= 2.0 else "Minor")
 

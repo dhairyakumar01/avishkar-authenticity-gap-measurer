@@ -192,10 +192,10 @@ def test_regression_4_invalid_uploads_rejected_defensively(client):
     assert disjoint_data["compatibility"]["is_compatible"] is False
     sid = disjoint_data["session_id"]
 
-    # Running on incompatible schema fails and never enters completed state
+    # Running on incompatible schema fails with HTTP 400 (WF-D11) and never enters completed state
     resp_run = client.post("/api/audit/run", json={"session_id": sid})
-    assert resp_run.status_code == 500
-    assert "incompatible" in resp_run.get_json()["message"].lower() or "failed" in resp_run.get_json()["message"].lower()
+    assert resp_run.status_code == 400
+    assert "zero common features" in resp_run.get_json()["message"].lower() or "incompatible" in resp_run.get_json()["message"].lower()
 
     # Session is marked FAILED, not COMPLETED
     session_obj = services.get_session(sid)
@@ -797,9 +797,9 @@ def test_regression_15_cross_domain_compatibility_and_graceful_degradation(clien
         readiness = val_rep["readiness"]
         assert readiness["local_reality_coverage"]["state"] == "blocked"
 
-        # Attempting execution on zero-overlap fails with clean descriptive error
+        # Attempting execution on zero-overlap fails with HTTP 400 client error (WF-D11)
         resp_run_zero = client.post(f"/api/audit/run?session_id={zero_json['session_id']}")
-        assert resp_run_zero.status_code == 500
+        assert resp_run_zero.status_code == 400
         assert "zero common features" in resp_run_zero.get_json()["message"].lower()
 
     # 2. European Semicolon Delimiter: Education domain (student-por.csv)

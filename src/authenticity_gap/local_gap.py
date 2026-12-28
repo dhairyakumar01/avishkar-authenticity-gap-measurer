@@ -1860,12 +1860,12 @@ def extract_local_reality_coverage_findings(
         if "inferential" in tier and p_adj is not None and p_adj < 0.05:
             evidence_strength = "Strong"
             rel_exp = "This group has substantial representation in the real reference data. The observed underrepresentation exceeds standard false discovery rate thresholds (FDR p < 0.05)."
-        elif "descriptive" in tier or (p_adj is not None and p_adj < 0.10):
+        elif "inferential" in tier and p_adj is not None and p_adj < 0.10:
             evidence_strength = "Moderate"
-            rel_exp = "This group has a reasonable number of records in both datasets. The observed difference is larger than what we typically see when comparing real data samples."
+            rel_exp = "Borderline suggestive difference (0.05 <= FDR p < 0.10); requires review and does not meet the FDR q < 0.05 confirmation criterion."
         else:
             evidence_strength = "Descriptive"
-            rel_exp = "This group has descriptive representation difference, but statistical confidence is constrained by sample size."
+            rel_exp = "This group has a descriptive representation difference, but formal inferential confirmation is withheld due to sample size or FDR adjustment."
 
         ci_diff = item.get("ci_absolute_difference_95") or [0.0, 0.0]
         ci_ref = item.get("ci_reference_prevalence") or [0.0, 0.0]

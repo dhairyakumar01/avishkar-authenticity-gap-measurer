@@ -94,9 +94,15 @@ def upload_datasets():
         real_bytes = real_file.read()
     else:
         from authenticity_gap.web import huggingface_service
-        p = Path(cached_ref_path).resolve()
-        cache_root = huggingface_service.CACHE_DIR.resolve()
-        if not str(p).startswith(str(cache_root)) or not p.is_file():
+        if "\x00" in cached_ref_path:
+            return jsonify({"error": True, "message": "Invalid or expired cached reference dataset path."}), 400
+        try:
+            p = Path(cached_ref_path).resolve()
+            cache_root = huggingface_service.CACHE_DIR.resolve()
+            is_safe = p.is_relative_to(cache_root) and p.is_file()
+        except (ValueError, OSError):
+            is_safe = False
+        if not is_safe:
             return jsonify({"error": True, "message": "Invalid or expired cached reference dataset path."}), 400
         real_filename = request.form.get("cached_reference_filename") or p.name
         real_bytes = p.read_bytes()
@@ -420,6 +426,8 @@ def run_audit():
             target_column=target_col,
         )
         return jsonify(res)
+    except ValueError as e:
+        return jsonify({"error": True, "message": str(e)}), 400
     except Exception as e:
         return jsonify({"error": True, "message": f"Audit execution failed: {str(e)}"}), 500
 

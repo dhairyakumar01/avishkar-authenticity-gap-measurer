@@ -9,6 +9,7 @@ import io
 import json
 import math
 import os
+import re
 import uuid
 from dataclasses import asdict
 from datetime import datetime
@@ -171,7 +172,145 @@ def init_benchmark_session() -> None:
     }
 
 
-def persist_audit_session(session_id: str) -> None:
+def _is_valid_session_id(session_id: Optional[str]) -> bool:
+    """Validate session_id to prevent path traversal outside the history directory."""
+    if not session_id or not isinstance(session_id, str):
+        return False
+    return bool(re.fullmatch(r"[A-Za-z0-9_-]+", session_id))
+
+
+def _resolve_session_dir(session_id: str) -> Optional[Path]:
+    """Safely resolve a session directory inside the configured history directory."""
+    if not _is_valid_session_id(session_id):
+        return None
+    hist_root = get_history_dir().resolve()
+    candidate = (hist_root / session_id).resolve()
+    try:
+        candidate.relative_to(hist_root)
+    except ValueError:
+        return None
+    if candidate == hist_root:
+        return None
+    return candidate
+
+
+def _invalidate_session_outputs(session: Dict[str, Any]) -> None:
+    """Clear all derived analytical outputs/caches when inputs or harmonization change."""
+    had_outputs = any(
+        session.get(k) is not None
+        for k in (
+            "primary_report",
+            "global_fidelity_cache",
+            "local_reality_coverage_cache",
+            "gap_quantification_cache",
+            "utility_results",
+        )
+    )
+    session["primary_report"] = None
+    session["global_fidelity_cache"] = None
+    session["local_reality_coverage_cache"] = None
+    session["gap_quantification_cache"] = None
+    session["utility_results"] = None
+    session.pop("_cached_flattened_local_gaps", None)
+    if had_outputs or session.get("lifecycle_state") == "COMPLETED":
+        session["lifecycle_state"] = "VALIDATED"
+        session["status"] = "validated"
+
+
+def _merge_column_mapping(existing: Optional[Dict[str, str]], incoming: Dict[str, str]) -> Dict[str, str]:
+    """Merge column mappings, replacing any prior source key pointing to the same target column."""
+    merged = dict(existing or {})
+    new_targets = set(incoming.values())
+    for src, tgt in list(merged.items()):
+        if tgt in new_targets and src not in incoming:
+            del merged[src]
+    merged.update(incoming)
+    return merged
+
+
+def _resolve_confirmation_df(
+    real_df: pd.DataFrame,
+    synth_df: pd.DataFrame,
+    rep: Optional[Dict[str, Any]],
+) -> Tuple[Optional[pd.DataFrame], Optional[Dict[str, Any]]]:
+    """Reconstruct the confirmation partition for cache-miss M2/M3 recomputation.
+
+    Never silently falls back to full real_df when a report claims an independent
+    discovery/confirmation split.
+    """
+    if not isinstance(rep, dict):
+        return real_df, None
+
+    is_conf = (
+        bool(rep.get("is_independent_confirmation"))
+        or rep.get("evaluation_mode") == "split_discovery_confirmation"
+    )
+    if not is_conf:
+        return real_df, None
+
+    random_state = rep.get("split_random_state")
+    if random_state is None:
+        return None, {
+            "error": True,
+            "has_active_audit": False,
+            "status": "confirmation_unavailable",
+            "message": (
+                "Cannot reconstruct independent confirmation partition: missing split_random_state. "
+                "Please re-run the audit instead of falling back to full real data."
+            ),
+        }
+
+    aligned_cols = [c for c in real_df.columns if c in synth_df.columns]
+    real_aligned = real_df[aligned_cols] if aligned_cols else real_df
+
+    disc_n = rep.get("discovery_row_count")
+    conf_n = rep.get("confirmation_row_count")
+    if disc_n is not None and conf_n is not None and len(real_aligned) != int(disc_n) + int(conf_n):
+        return None, {
+            "error": True,
+            "has_active_audit": False,
+            "status": "confirmation_unavailable",
+            "message": (
+                f"Cannot reconstruct independent confirmation partition: real dataset row count "
+                f"({len(real_aligned)}) does not match recorded split ({int(disc_n)} + {int(conf_n)}). "
+                "Please re-run the audit."
+            ),
+        }
+
+    from sklearn.model_selection import train_test_split
+    strat_name = rep.get("split_stratify_column")
+    strat_col = (
+        real_aligned[strat_name]
+        if (
+            strat_name
+            and strat_name in real_aligned.columns
+            and real_aligned[strat_name].notna().all()
+            and real_aligned[strat_name].value_counts().min() >= 2
+        )
+        else None
+    )
+    test_size = rep.get("split_test_size") or 0.5
+    _, real_confirm = train_test_split(
+        real_aligned,
+        test_size=test_size,
+        random_state=int(random_state),
+        stratify=strat_col,
+    )
+
+    if conf_n is not None and len(real_confirm) != int(conf_n):
+        return None, {
+            "error": True,
+            "has_active_audit": False,
+            "status": "confirmation_unavailable",
+            "message": (
+                f"Reconstructed confirmation partition size ({len(real_confirm)}) does not match "
+                f"recorded confirmation_row_count ({int(conf_n)}). Please re-run the audit."
+            ),
+        }
+    return real_confirm, None
+
+
+def persist_audit_session(session_id: str, overwrite_csvs: bool = False) -> None:
     """Safely persist custom audit session metadata, dataframes, and full reports to disk."""
     if session_id not in _AUDIT_SESSIONS:
         return
@@ -179,32 +318,38 @@ def persist_audit_session(session_id: str) -> None:
     if session.get("type") == "benchmark":
         return
 
-    sess_dir = get_history_dir() / session_id
-    sess_dir.mkdir(parents=True, exist_ok=True)
+    sess_dir = _resolve_session_dir(session_id)
+    if sess_dir is None:
+        return
+    try:
+        sess_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        print(f"Warning: failed to create session directory for {session_id}: {e}")
+        return
 
     real_path = sess_dir / "real.csv"
-    if session.get("real_df") is not None and not real_path.exists():
+    if session.get("real_df") is not None and (overwrite_csvs or not real_path.exists()):
         try:
             session["real_df"].to_csv(real_path, sep=";", index=False)
         except Exception as e:
             print(f"Warning: failed to persist real_df for {session_id}: {e}")
 
     synth_path = sess_dir / "synth.csv"
-    if session.get("synth_df") is not None and not synth_path.exists():
+    if session.get("synth_df") is not None and (overwrite_csvs or not synth_path.exists()):
         try:
             session["synth_df"].to_csv(synth_path, sep=";", index=False)
         except Exception as e:
             print(f"Warning: failed to persist synth_df for {session_id}: {e}")
 
     harm_real_path = sess_dir / "harmonized_real.csv"
-    if session.get("harmonized_real_df") is not None and not harm_real_path.exists():
+    if session.get("harmonized_real_df") is not None and (overwrite_csvs or not harm_real_path.exists()):
         try:
             session["harmonized_real_df"].to_csv(harm_real_path, sep=";", index=False)
         except Exception as e:
             print(f"Warning: failed to persist harmonized_real_df for {session_id}: {e}")
 
     harm_synth_path = sess_dir / "harmonized_synth.csv"
-    if session.get("harmonized_synth_df") is not None and not harm_synth_path.exists():
+    if session.get("harmonized_synth_df") is not None and (overwrite_csvs or not harm_synth_path.exists()):
         try:
             session["harmonized_synth_df"].to_csv(harm_synth_path, sep=";", index=False)
         except Exception as e:
@@ -254,8 +399,8 @@ def _load_single_session_from_disk(item: Path) -> Optional[str]:
             data = json.load(f)
 
         sid = data.get("id")
-        if not sid or sid in _AUDIT_SESSIONS:
-            return sid
+        if not sid or not _is_valid_session_id(sid) or sid in _AUDIT_SESSIONS:
+            return sid if (sid and _is_valid_session_id(sid)) else None
 
         real_csv = item / "real.csv"
         synth_csv = item / "synth.csv"
@@ -408,9 +553,9 @@ def get_session(session_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         return None
 
     if sid not in _AUDIT_SESSIONS:
-        # Check if session exists on disk and load on demand
-        sess_dir = get_history_dir() / sid
-        if sess_dir.is_dir() and (sess_dir / "session.json").exists():
+        # Check if session exists on disk and load on demand (reject traversal IDs)
+        sess_dir = _resolve_session_dir(sid)
+        if sess_dir is not None and sess_dir.is_dir() and (sess_dir / "session.json").exists():
             _load_single_session_from_disk(sess_dir)
 
     if sid not in _AUDIT_SESSIONS:
@@ -770,14 +915,13 @@ def execute_audit_analysis(
 
     session["lifecycle_state"] = "RUNNING"
     session["status"] = "running"
+    session["error_message"] = None
     session["progress"] = {"stage": "Harmonizing datasets & validating compatibility...", "pct": 10}
 
     try:
-        # Update column mapping if provided
+        # Update column mapping if provided (replacing any superseded source key targeting the same column)
         if column_mapping:
-            if "column_mapping" not in session or session["column_mapping"] is None:
-                session["column_mapping"] = {}
-            session["column_mapping"].update(column_mapping)
+            session["column_mapping"] = _merge_column_mapping(session.get("column_mapping"), column_mapping)
 
         # Apply harmonization pipeline to establish working datasets without mutating raw inputs
         harmonized_real, harmonized_synth = apply_harmonization(session)
@@ -911,6 +1055,8 @@ def execute_audit_analysis(
         primary_rep_dict["confirmation_row_count"] = int(len(real_confirmation))
         primary_rep_dict["split_ratio"] = split_ratio_label
         primary_rep_dict["split_random_state"] = 42 if is_independent_confirmation else None
+        primary_rep_dict["split_test_size"] = 0.5 if is_independent_confirmation else None
+        primary_rep_dict["split_stratify_column"] = strat_col.name if (is_independent_confirmation and strat_col is not None) else None
         session["primary_report"] = primary_rep_dict
         session.pop("_cached_flattened_local_gaps", None)
         session["global_fidelity_cache"] = _format_global_fidelity_dict(glob_report, session=session)
@@ -947,10 +1093,14 @@ def execute_audit_analysis(
         agq_findings["has_active_audit"] = True
         agq_findings["evaluation_mode"] = evaluation_mode
         agq_findings["is_independent_confirmation"] = is_independent_confirmation
+        agq_findings["discovery_row_count"] = int(len(real_discovery))
+        agq_findings["confirmation_row_count"] = int(len(real_confirmation))
+        agq_findings["split_ratio"] = split_ratio_label
         session["gap_quantification_cache"] = agq_findings
 
         session["status"] = "completed"
         session["lifecycle_state"] = "COMPLETED"
+        session["error_message"] = None
         session["progress"] = {"stage": "Audit completed! Persisted to disk.", "pct": 100}
         session["config"] = {
             "max_dimension": max_dimension,
@@ -972,10 +1122,15 @@ def execute_audit_analysis(
             "kpis": get_overview_kpis(session_id),
         }
     except Exception as e:
+        _invalidate_session_outputs(session)
         session["status"] = "failed"
         session["lifecycle_state"] = "FAILED"
         session["progress"] = {"stage": f"Audit failed: {str(e)}", "pct": 100}
         session["error_message"] = str(e)
+        try:
+            persist_audit_session(session_id)
+        except Exception as persist_err:
+            print(f"Warning: failed to persist failed audit state for {session_id}: {persist_err}")
         raise
 
 
@@ -1959,8 +2114,12 @@ def get_local_reality_coverage_summary(session_id: Optional[str] = None) -> Opti
             "key_takeaway": "No audit has been executed for this dataset pair yet. Please run the audit from the New Audit Workspace.",
         }
 
+    real_for_m2, confirm_err = _resolve_confirmation_df(real_df, synth_df, rep)
+    if confirm_err is not None:
+        return confirm_err
+
     try:
-        findings = extract_local_reality_coverage_findings(rep, real_df=real_df, synth_df=synth_df)
+        findings = extract_local_reality_coverage_findings(rep, real_df=real_for_m2, synth_df=synth_df)
         findings["session_id"] = session["id"]
         findings["session_name"] = session["name"]
         findings["has_active_audit"] = True
@@ -2013,12 +2172,19 @@ def get_authenticity_gap_quantification_summary(session_id: Optional[str] = None
     # Get GFI and LRC summaries
     gfi = get_global_fidelity_summary(session_id)
     lrc = get_local_reality_coverage_summary(session_id)
+    if isinstance(lrc, dict) and lrc.get("error"):
+        return lrc
+
+    rep = session.get("primary_report") if isinstance(session.get("primary_report"), dict) else {}
+    real_for_m3, confirm_err = _resolve_confirmation_df(real_df, synth_df, rep)
+    if confirm_err is not None:
+        return confirm_err
 
     domain = session.get("domain", "Banking")
     try:
         from authenticity_gap.gap_quantification import quantify_authenticity_gaps
         summary = quantify_authenticity_gaps(
-            real_df=real_df,
+            real_df=real_for_m3,
             synth_df=synth_df,
             global_fidelity=gfi,
             local_coverage=lrc,
@@ -2028,6 +2194,9 @@ def get_authenticity_gap_quantification_summary(session_id: Optional[str] = None
         summary["session_id"] = session["id"]
         summary["session_name"] = session["name"]
         summary["has_active_audit"] = True
+        for k in ("evaluation_mode", "is_independent_confirmation", "discovery_row_count", "confirmation_row_count", "split_ratio"):
+            if k in rep:
+                summary[k] = rep[k]
         session["gap_quantification_cache"] = summary
         return summary
     except Exception as e:
@@ -2210,9 +2379,7 @@ def resolve_column_mapping(session_id: str, mapping: Dict[str, str]) -> Dict[str
     if not session:
         raise ValueError(f"Session '{session_id}' not found.")
 
-    if "column_mapping" not in session or session["column_mapping"] is None:
-        session["column_mapping"] = {}
-    session["column_mapping"].update(mapping)
+    session["column_mapping"] = _merge_column_mapping(session.get("column_mapping"), mapping)
 
     if "transformation_audit_log" not in session or session["transformation_audit_log"] is None:
         session["transformation_audit_log"] = []
@@ -2222,12 +2389,8 @@ def resolve_column_mapping(session_id: str, mapping: Dict[str, str]) -> Dict[str
         "mapping": mapping,
     })
 
-    # Invalidate stale audit results if mapping modified
-    if session.get("primary_report"):
-        session["lifecycle_state"] = "VALIDATED"
-        session["primary_report"] = None
-        session["global_fidelity_cache"] = None
-        session["utility_results"] = None
+    # Invalidate all stale analytical outputs if mapping modified
+    _invalidate_session_outputs(session)
 
     apply_harmonization(session)
 
@@ -2244,7 +2407,7 @@ def resolve_column_mapping(session_id: str, mapping: Dict[str, str]) -> Dict[str
         reference_metadata=session.get("reference_metadata"),
         target_column=session.get("config", {}).get("target_column"),
     )
-    persist_audit_session(session_id)
+    persist_audit_session(session_id, overwrite_csvs=True)
     return session["validation_report"]
 
 
@@ -2268,11 +2431,7 @@ def resolve_exclude_column(session_id: str, column: str, reason: str = "User exc
         "reason": reason,
     })
 
-    if session.get("primary_report"):
-        session["lifecycle_state"] = "VALIDATED"
-        session["primary_report"] = None
-        session["global_fidelity_cache"] = None
-        session["utility_results"] = None
+    _invalidate_session_outputs(session)
 
     apply_harmonization(session)
 
@@ -2289,7 +2448,7 @@ def resolve_exclude_column(session_id: str, column: str, reason: str = "User exc
         reference_metadata=session.get("reference_metadata"),
         target_column=session.get("config", {}).get("target_column"),
     )
-    persist_audit_session(session_id)
+    persist_audit_session(session_id, overwrite_csvs=True)
     return session["validation_report"]
 
 
@@ -2339,6 +2498,8 @@ def resolve_type_conversion(session_id: str, column: str, target_type: str) -> D
         "target_type": target_type,
     })
 
+    _invalidate_session_outputs(session)
+
     apply_harmonization(session)
 
     session["validation_report"] = validation_service.evaluate_dataset_validation(
@@ -2354,7 +2515,7 @@ def resolve_type_conversion(session_id: str, column: str, target_type: str) -> D
         reference_metadata=session.get("reference_metadata"),
         target_column=session.get("config", {}).get("target_column"),
     )
-    persist_audit_session(session_id)
+    persist_audit_session(session_id, overwrite_csvs=True)
     return session["validation_report"]
 
 
@@ -2443,12 +2604,13 @@ def replace_session_dataset(session_id: str, role: str, file_bytes: bytes, filen
     # Increment dataset version (Section 8.4 & 8.7)
     session["dataset_version"] = session.get("dataset_version", 1) + 1
 
-    # Invalidate stale analytical outputs
-    session["primary_report"] = None
-    session["global_fidelity_cache"] = None
-    session["utility_results"] = None
+    # Invalidate all stale analytical outputs
+    _invalidate_session_outputs(session)
     session["lifecycle_state"] = "VALIDATED"
     session["status"] = "validated"
+
+    # Re-harmonize working datasets
+    apply_harmonization(session)
 
     # Re-profile
     session["real_profile"] = profile_dataset(session["real_df"])
@@ -2465,10 +2627,12 @@ def replace_session_dataset(session_id: str, role: str, file_bytes: bytes, filen
         source_info=session.get("source_info"),
         column_mapping=session.get("column_mapping"),
         excluded_columns=session.get("excluded_columns"),
+        type_conversions=session.get("type_conversions"),
+        reference_metadata=session.get("reference_metadata"),
         target_column=session.get("config", {}).get("target_column"),
     )
 
-    persist_audit_session(session_id)
+    persist_audit_session(session_id, overwrite_csvs=True)
     return {
         "status": "replaced",
         "dataset_version": session["dataset_version"],

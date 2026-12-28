@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="360" viewBox="0 0 720 360" font-family="Arial, sans-serif">
+<rect width="720" height="360" fill="#ffffff"/>
+<text x="360.0" y="28" text-anchor="middle" font-size="15" font-weight="bold" fill="#1b3a2d">Module 3 Studentized Pearson IF Bootstrap: FPR & Power (n=400, R=60)</text>
+<line x1="65" y1="50" x2="65" y2="280" stroke="#555" stroke-width="1.2"/>
+<line x1="65" y1="280" x2="695" y2="280" stroke="#555" stroke-width="1.2"/>
+<line x1="65" y1="280.0" x2="695" y2="280.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="57" y="284.0" text-anchor="end" font-size="11" fill="#444">0.00</text>
+<line x1="65" y1="222.5" x2="695" y2="222.5" stroke="#e5e7eb" stroke-width="1"/>
+<text x="57" y="226.5" text-anchor="end" font-size="11" fill="#444">0.26</text>
+<line x1="65" y1="165.0" x2="695" y2="165.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="57" y="169.0" text-anchor="end" font-size="11" fill="#444">0.53</text>
+<line x1="65" y1="107.5" x2="695" y2="107.5" stroke="#e5e7eb" stroke-width="1"/>
+<text x="57" y="111.5" text-anchor="end" font-size="11" fill="#444">0.79</text>
+<line x1="65" y1="50.0" x2="695" y2="50.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="57" y="54.0" text-anchor="end" font-size="11" fill="#444">1.05</text>
+<line x1="65" y1="269.0" x2="695" y2="269.0" stroke="#b91c1c" stroke-width="1.5" stroke-dasharray="5,4"/>
+<text x="691" y="264.0" text-anchor="end" font-size="10" fill="#b91c1c">Nominal 0.05</text>
+<rect x="98.1" y="265.4" width="91.3" height="14.6" fill="#2f6f4e" rx="2"/>
+<line x1="143.8" y1="245.1" x2="143.8" y2="274.3" stroke="#111" stroke-width="1.5"/>
+<line x1="138.8" y1="245.1" x2="148.8" y2="245.1" stroke="#111" stroke-width="1.5"/>
+<line x1="138.8" y1="274.3" x2="148.8" y2="274.3" stroke="#111" stroke-width="1.5"/>
+<text x="143.8" y="239.1" text-anchor="middle" font-size="10" fill="#111">0.07</text>
+<text x="143.8" y="296" text-anchor="middle" font-size="10" fill="#333" transform="rotate(-18 143.8 296)">normal_null_r07</text>
+<rect x="255.6" y="250.8" width="91.3" height="29.2" fill="#2f6f4e" rx="2"/>
+<line x1="301.2" y1="227.1" x2="301.2" y2="264.9" stroke="#111" stroke-width="1.5"/>
+<line x1="296.2" y1="227.1" x2="306.2" y2="227.1" stroke="#111" stroke-width="1.5"/>
+<line x1="296.2" y1="264.9" x2="306.2" y2="264.9" stroke="#111" stroke-width="1.5"/>
+<text x="301.2" y="221.1" text-anchor="middle" font-size="10" fill="#111">0.13</text>
+<text x="301.2" y="296" text-anchor="middle" font-size="10" fill="#333" transform="rotate(-18 301.2 296)">heavy_tail_t4_null</text>
+<rect x="413.1" y="269.0" width="91.3" height="11.0" fill="#2f6f4e" rx="2"/>
+<line x1="458.8" y1="250.0" x2="458.8" y2="276.3" stroke="#111" stroke-width="1.5"/>
+<line x1="453.8" y1="250.0" x2="463.8" y2="250.0" stroke="#111" stroke-width="1.5"/>
+<line x1="453.8" y1="276.3" x2="463.8" y2="276.3" stroke="#111" stroke-width="1.5"/>
+<text x="458.8" y="244.0" text-anchor="middle" font-size="10" fill="#111">0.05</text>
+<text x="458.8" y="296" text-anchor="middle" font-size="10" fill="#333" transform="rotate(-18 458.8 296)">monotonic_exp_null</text>
+<rect x="570.6" y="61.0" width="91.3" height="219.0" fill="#2f6f4e" rx="2"/>
+<line x1="616.2" y1="61.0" x2="616.2" y2="74.1" stroke="#111" stroke-width="1.5"/>
+<line x1="611.2" y1="61.0" x2="621.2" y2="61.0" stroke="#111" stroke-width="1.5"/>
+<line x1="611.2" y1="74.1" x2="621.2" y2="74.1" stroke="#111" stroke-width="1.5"/>
+<text x="616.2" y="55.0" text-anchor="middle" font-size="10" fill="#111">1.00</text>
+<text x="616.2" y="296" text-anchor="middle" font-size="10" fill="#333" transform="rotate(-18 616.2 296)">alt_r07_to_03</text>
+<text x="16" y="165.0" text-anchor="middle" font-size="12" fill="#222" transform="rotate(-90 16 165.0)">Rejection Rate (p <= 0.05)</text>
+</svg>
