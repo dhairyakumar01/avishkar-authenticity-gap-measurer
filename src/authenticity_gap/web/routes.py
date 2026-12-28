@@ -117,24 +117,28 @@ def upload_datasets():
 
     try:
         synth_bytes = synth_file.read()
+        synth_filename = synth_file.filename
 
         ingest_res = services.create_and_ingest_custom_audit(
             audit_name=audit_name,
             real_file_bytes=real_bytes,
             real_filename=real_filename,
             synth_file_bytes=synth_bytes,
-            synth_filename=synth_file.filename,
+            synth_filename=synth_filename,
             domain=domain,
             source_info=source_info,
             real_delimiter=real_delim,
             synth_delimiter=synth_delim,
             is_holdout_established=is_holdout,
         )
+        del real_bytes, synth_bytes
         return jsonify(ingest_res), 201
     except ValueError as e:
         return jsonify({"error": True, "message": str(e)}), 400
-    except Exception as e:
-        return jsonify({"error": True, "message": f"Failed to ingest datasets: {str(e)}"}), 500
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("Dataset ingestion failed for %s / %s", real_filename, getattr(synth_file, "filename", ""))
+        return jsonify({"error": True, "message": "Failed to ingest datasets. Please verify the file format and try again."}), 500
 
 
 # ---------------------------------------------------------------------------

@@ -4,11 +4,15 @@ Flask Application Factory for Avishkar Synthetic-Data Authenticity Gap Measurer.
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
-from flask import Flask, jsonify, render_template
+from flask import Flask, jsonify, render_template, request
+from werkzeug.exceptions import HTTPException
 
 from authenticity_gap.web.routes import api_bp
+
+logger = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent.parent
 TEMPLATE_DIR = BASE_DIR / "templates"
@@ -51,6 +55,25 @@ def create_app(test_config: dict = None) -> Flask:
             "error": True,
             "message": f"Uploaded payload exceeds the {max_upload_mb} MB server limit.",
         }), 413
+
+    @app.errorhandler(HTTPException)
+    def handle_http_exception(err: HTTPException):
+        if request.path.startswith("/api/"):
+            return jsonify({
+                "error": True,
+                "message": err.description or err.name,
+            }), err.code or 500
+        return err
+
+    @app.errorhandler(Exception)
+    def handle_unexpected_exception(err: Exception):
+        if request.path.startswith("/api/"):
+            logger.exception("Unhandled API error on %s %s", request.method, request.path)
+            return jsonify({
+                "error": True,
+                "message": "An unexpected server error occurred while processing the request.",
+            }), 500
+        raise err
 
     app.register_blueprint(api_bp)
 

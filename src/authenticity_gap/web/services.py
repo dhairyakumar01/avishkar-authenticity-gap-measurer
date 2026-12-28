@@ -488,7 +488,31 @@ def parse_uploaded_file(
 
     buffer = io.BytesIO(file_bytes)
 
-    if ext in [".xlsx", ".xls"]:
+    if ext == ".xls":
+        # Fast direct xlrd read avoids pandas cell-by-cell boxing overhead (~10x faster, lower RAM)
+        try:
+            import xlrd
+            wb = xlrd.open_workbook(file_contents=file_bytes, formatting_info=False)
+            try:
+                sheet = wb.sheet_by_index(0)
+                if sheet.nrows == 0:
+                    raise ValueError("Dataset parsed successfully but contains 0 rows.")
+                raw_header = sheet.row_values(0)
+                columns = [
+                    str(c).strip() if str(c).strip() != "" else f"Unnamed: {idx}"
+                    for idx, c in enumerate(raw_header)
+                ]
+                rows = [sheet.row_values(r) for r in range(1, sheet.nrows)]
+            finally:
+                wb.release_resources()
+            df = pd.DataFrame(rows, columns=columns)
+            del rows
+        except ValueError:
+            raise
+        except Exception:
+            buffer.seek(0)
+            df = pd.read_excel(buffer)
+    elif ext == ".xlsx":
         df = pd.read_excel(buffer)
     else:
         # Determine candidate delimiters
@@ -559,7 +583,11 @@ def create_and_ingest_custom_audit(
     Generates profiles, 5-row previews, and schema compatibility checks.
     """
     real_df = parse_uploaded_file(real_file_bytes, real_filename, delimiter=real_delimiter)
+    del real_file_bytes
     synth_df = parse_uploaded_file(synth_file_bytes, synth_filename, delimiter=synth_delimiter)
+    del synth_file_bytes
+    import gc
+    gc.collect()
 
     session_id = f"custom_{uuid.uuid4().hex[:10]}"
     name = audit_name.strip() or f"Audit: {Path(real_filename).stem} vs {Path(synth_filename).stem}"
@@ -2131,38 +2159,44 @@ def apply_harmonization(session: Dict[str, Any]) -> Tuple[pd.DataFrame, pd.DataF
     4. Filters to common aligned attributes.
     Stores the harmonized DataFrames in session and updates transformation audit log.
     """
-    real_df = session["real_df"].copy()
-    synth_df = session["synth_df"].copy()
-
+    real_df = session["real_df"]
+    synth_df = session["synth_df"]
     mapping = session.get("column_mapping") or {}
     excluded = set(session.get("excluded_columns") or [])
     conversions = session.get("type_conversions") or {}
 
-    # 1. Rename mapped columns
-    if mapping:
-        rename_dict = {s_col: r_col for s_col, r_col in mapping.items() if s_col in synth_df.columns}
-        synth_df = synth_df.rename(columns=rename_dict)
+    if not mapping and not conversions and not excluded:
+        harmonized_real = real_df
+        harmonized_synth = synth_df
+    else:
+        real_df_work = real_df.copy()
+        synth_df_work = synth_df.copy()
 
-    # 2. Type conversions
-    for col, target_type in conversions.items():
-        if col in synth_df.columns:
-            try:
-                if target_type in ["int", "int64"]:
-                    synth_df[col] = pd.to_numeric(synth_df[col], errors="coerce").astype("Int64")
-                elif target_type in ["float", "float64", "numeric"]:
-                    synth_df[col] = pd.to_numeric(synth_df[col], errors="coerce")
-                elif target_type in ["str", "string", "category"]:
-                    synth_df[col] = synth_df[col].astype(str)
-            except Exception as e:
-                print(f"Warning: type conversion failed on {col} -> {target_type}: {e}")
+        # 1. Rename mapped columns
+        if mapping:
+            rename_dict = {s_col: r_col for s_col, r_col in mapping.items() if s_col in synth_df_work.columns}
+            synth_df_work = synth_df_work.rename(columns=rename_dict)
 
-    # 3. Exclude unaligned or user-excluded columns
-    real_cols = [c for c in real_df.columns if c not in excluded]
-    synth_cols = [c for c in synth_df.columns if c not in excluded]
-    common_cols = [c for c in real_cols if c in synth_cols]
+        # 2. Type conversions
+        for col, target_type in conversions.items():
+            if col in synth_df_work.columns:
+                try:
+                    if target_type in ["int", "int64"]:
+                        synth_df_work[col] = pd.to_numeric(synth_df_work[col], errors="coerce").astype("Int64")
+                    elif target_type in ["float", "float64", "numeric"]:
+                        synth_df_work[col] = pd.to_numeric(synth_df_work[col], errors="coerce")
+                    elif target_type in ["str", "string", "category"]:
+                        synth_df_work[col] = synth_df_work[col].astype(str)
+                except Exception as e:
+                    print(f"Warning: type conversion failed on {col} -> {target_type}: {e}")
 
-    harmonized_real = real_df[common_cols].copy() if common_cols else real_df[real_cols].copy()
-    harmonized_synth = synth_df[common_cols].copy() if common_cols else synth_df[synth_cols].copy()
+        # 3. Exclude unaligned or user-excluded columns
+        real_cols = [c for c in real_df_work.columns if c not in excluded]
+        synth_cols = [c for c in synth_df_work.columns if c not in excluded]
+        common_cols = [c for c in real_cols if c in synth_cols]
+
+        harmonized_real = real_df_work[common_cols].copy() if common_cols else real_df_work[real_cols].copy()
+        harmonized_synth = synth_df_work[common_cols].copy() if common_cols else synth_df_work[synth_cols].copy()
 
     session["harmonized_real_df"] = harmonized_real
     session["harmonized_synth_df"] = harmonized_synth

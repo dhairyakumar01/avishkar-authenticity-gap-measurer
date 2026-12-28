@@ -812,11 +812,31 @@ def _evaluate_exact_record_overlap(
         }
 
     try:
-        # Convert common cols to string tuples for safe hashing across types
-        real_tuples = set(tuple(x) for x in real_df[common_cols].astype(str).values)
-        synth_tuples = [tuple(x) for x in synth_df[common_cols].astype(str).values]
+        # Memory-efficient exact overlap via vectorized 64-bit SipHash pre-filtering
+        # followed by exact tuple confirmation only on hash-matched candidates.
+        # Avoids materializing millions of Python string tuples in RAM (fixes 512 MB OOM).
+        real_sub = real_df[common_cols].astype(str)
+        synth_sub = synth_df[common_cols].astype(str)
+        real_hashes = pd.util.hash_pandas_object(real_sub, index=False).to_numpy()
+        synth_hashes = pd.util.hash_pandas_object(synth_sub, index=False).to_numpy()
+        real_hash_set = set(real_hashes.tolist())
 
-        match_count = sum(1 for t in synth_tuples if t in real_tuples)
+        candidate_positions = [
+            pos for pos, h in enumerate(synth_hashes.tolist()) if h in real_hash_set
+        ]
+        if not candidate_positions:
+            match_count = 0
+        else:
+            cand_hash_set = set(synth_hashes[candidate_positions].tolist())
+            real_match_positions = [
+                pos for pos, h in enumerate(real_hashes.tolist()) if h in cand_hash_set
+            ]
+            real_tuple_set = {tuple(x) for x in real_sub.iloc[real_match_positions].to_numpy()}
+            match_count = sum(
+                1 for row in synth_sub.iloc[candidate_positions].to_numpy()
+                if tuple(row) in real_tuple_set
+            )
+        del real_sub, synth_sub, real_hashes, synth_hashes, real_hash_set
         synth_len = max(1, len(synth_df))
         real_len = max(1, len(real_df))
 
