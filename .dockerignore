@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+.env
+.git/
+.gitignore
+.pytest_cache/
+.vscode/
+.DS_Store
+Thumbs.db
+data/history/
+data/cache/
+data/test_uploads/
+scratch/
+server_*.log
+*.log
+node_modules/

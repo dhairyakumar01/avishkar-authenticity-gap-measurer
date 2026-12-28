@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: avishkar-authenticity-gap-measurer
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: AVISHKAR_ENV
+        value: production
+      - key: AVISHKAR_MAX_UPLOAD_MB
+        value: "50"
+      - key: PYTHONPATH
+        value: /app/src
