@@ -3173,11 +3173,15 @@ canvas {
    User Profile & Project Audit History (.prof-*)
    Matches Avishkar forest-green, sage, and warm-ivory visual system.
    ========================================================================== */
-body.profile-active .app-header {
+body.profile-active .app-header,
+body.lrc-active .app-header,
+body.mod4-active .app-header,
+body.mod5-active .app-header {
   display: none;
 }
 
-body.profile-active .content-body {
+body.profile-active .content-body,
+body.mod4-active .content-body {
   padding: 0;
   max-width: none;
   margin: 0;

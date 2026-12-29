@@ -200,7 +200,10 @@ function _applyPanelState(targetTab) {
   document.documentElement.classList.remove("prepaint-workflow-steps-1-4");
   document.body.classList.toggle("workflow-active", targetTab === "new-audit");
   document.body.classList.toggle("gfi-active", targetTab === "global-fidelity");
+  document.body.classList.toggle("lrc-active", targetTab === "local-coverage");
   document.body.classList.toggle("agq-active", targetTab === "authenticity-gap");
+  document.body.classList.toggle("mod4-active", targetTab === "downstream-utility");
+  document.body.classList.toggle("mod5-active", targetTab === "robustness");
   document.body.classList.toggle("profile-active", targetTab === "profile");
 
   const viewHeading = document.getElementById("viewHeading");
