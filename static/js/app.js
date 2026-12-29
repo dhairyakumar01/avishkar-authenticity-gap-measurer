@@ -8239,6 +8239,8 @@ export async function refreshResultsOverview(sessionId = null) {
   }
 
   // Check real availability of Module 4 (Downstream Predictive Utility) for this exact session
+  const rawOverall = String(session?.overall_status || session?.lifecycle_state || session?.status || "COMPLETED").toUpperCase();
+  const isPendingForMeta = !(rawOverall === "COMPLETED" || rawOverall === "DONE" || rawOverall === "PARTIALLY COMPLETED" || sid === "benchmark");
   let mod4Available = true;
   let mod4Failed = false;
   let mod4Note = "Model performance using synthetic data, where applicable.";
@@ -8256,20 +8258,19 @@ export async function refreshResultsOverview(sessionId = null) {
     );
     if (!hasUtilityData) {
       mod4Available = false;
-      const meta = _buildUnavailableMeta("Predictive Utility", utilRes, null, !isCompleted);
+      const meta = _buildUnavailableMeta("Predictive Utility", utilRes, null, isPendingForMeta);
       mod4Note = `${meta.statusLabel}: ${meta.reason}`;
       mod4BtnLabel = "View Details";
     }
   } catch (err) {
     mod4Available = false;
-    const meta = _buildUnavailableMeta("Predictive Utility", err?.data || null, err, !isCompleted);
+    const meta = _buildUnavailableMeta("Predictive Utility", err?.data || null, err, isPendingForMeta);
     mod4Note = `${meta.statusLabel}: ${meta.reason}`;
     mod4BtnLabel = "View Details";
   }
 
   const badge = document.getElementById("s5AuditStatusBadge");
   const badgeText = document.getElementById("s5AuditStatusText");
-  const rawOverall = String(session?.overall_status || session?.lifecycle_state || session?.status || "COMPLETED").toUpperCase();
   const isPartialS5 = rawOverall === "PARTIALLY COMPLETED" || mod4Failed;
   const isCompleted = !isPartialS5 && (rawOverall === "COMPLETED" || rawOverall === "DONE" || sid === "benchmark");
   if (badge && badgeText) {

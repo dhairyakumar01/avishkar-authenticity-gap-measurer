@@ -181,3 +181,14 @@ def test_dpr10_nav_items_keyboard_accessible() -> None:
     assert "activateNav(e);" in app_js
 
 
+def test_dpr11_results_overview_no_tdz_iscompleted() -> None:
+    app_js = (ROOT / "static/js/app.js").read_text(encoding="utf-8")
+    # Ensure refreshResultsOverview never references isCompleted before its const declaration
+    fn_start = app_js.index("async function refreshResultsOverview(")
+    fn_body = app_js[fn_start:fn_start + 5000]
+    decl_idx = fn_body.index("const isCompleted =")
+    assert "!isCompleted" not in fn_body[:decl_idx], "TDZ ReferenceError: !isCompleted referenced before declaration"
+    assert "const rawOverall =" in fn_body[:fn_body.index("API.getControlledUtility")]
+
+
+
