@@ -230,7 +230,7 @@ function openInfoModal(key) {
 export function syncSidebarModulesVisibility() {
   const isWorkflowTab = State.activeTab === "new-audit";
   const currentStep = Number(State.workflow.currentScreen || 1);
-  const onResults = (isWorkflowTab && currentStep >= 5 && State.lastAuditOutcome === "completed") || !isWorkflowTab;
+  const onResults = (isWorkflowTab && currentStep >= 5 && (State.lastAuditOutcome === "completed" || State.lastAuditOutcome === "partial")) || !isWorkflowTab;
 
   const navNewAudit = document.getElementById("navItemNewAudit");
   const navViewResults = document.getElementById("navItemViewResults");
@@ -535,6 +535,9 @@ export function goToWorkflowScreen(screenNumber, subPath = null) {
     updateStep2Readiness();
   } else if (screenNumber === 4) {
     syncRunAnalysisContext();
+    if (!State.isAuditRunning && !State.uploadWorkspace.ingestResult && State.activeSessionId && State.activeSessionId !== "benchmark") {
+      hydrateStep4FromSession(State.activeSessionId);
+    }
   } else if (screenNumber === 5) {
     refreshResultsOverview();
   }
@@ -1784,12 +1787,39 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
     noneOpt.value = "";
     noneOpt.textContent = "— None (skip predictive performance comparison) —";
     targetSelect.appendChild(noneOpt);
-    Object.keys(realProf.inferred_types || {}).forEach((col) => {
-      const opt = document.createElement("option");
-      opt.value = col;
-      opt.textContent = col;
-      targetSelect.appendChild(opt);
-    });
+    const allCols = Object.keys(realProf.inferred_types || {});
+    const binarySet = new Set(Array.isArray(res.binary_target_candidates) ? res.binary_target_candidates : []);
+    const binaryCols = allCols.filter((c) => binarySet.has(c));
+    const otherCols = allCols.filter((c) => !binarySet.has(c));
+    if (binaryCols.length > 0) {
+      const grpBin = document.createElement("optgroup");
+      grpBin.label = "Eligible Binary Targets (2 classes in both datasets)";
+      binaryCols.forEach((col) => {
+        const opt = document.createElement("option");
+        opt.value = col;
+        opt.textContent = `${col} (binary)`;
+        grpBin.appendChild(opt);
+      });
+      targetSelect.appendChild(grpBin);
+      if (otherCols.length > 0) {
+        const grpOther = document.createElement("optgroup");
+        grpOther.label = "Other Columns (not binary)";
+        otherCols.forEach((col) => {
+          const opt = document.createElement("option");
+          opt.value = col;
+          opt.textContent = col;
+          grpOther.appendChild(opt);
+        });
+        targetSelect.appendChild(grpOther);
+      }
+    } else {
+      allCols.forEach((col) => {
+        const opt = document.createElement("option");
+        opt.value = col;
+        opt.textContent = col;
+        targetSelect.appendChild(opt);
+      });
+    }
     if (!targetSelect.dataset.posListener) {
       targetSelect.dataset.posListener = "true";
       targetSelect.addEventListener("change", () => {
@@ -2617,8 +2647,13 @@ function resetStep4ToReady() {
 
   preView?.classList.remove("hidden");
   liveStage?.classList.add("hidden");
-  liveStage?.classList.remove("is-running", "is-completed", "is-failed");
-  document.getElementById("s4SuccessBanner")?.classList.add("hidden");
+  liveStage?.classList.remove("is-running", "is-completed", "is-partial", "is-failed");
+  const sBanner = document.getElementById("s4SuccessBanner");
+  if (sBanner) {
+    sBanner.classList.add("hidden");
+    sBanner.classList.remove("partial");
+    sBanner.classList.add("success");
+  }
   document.getElementById("s4FailureBanner")?.classList.add("hidden");
 
   if (pill) pill.className = "s4-state-pill";
@@ -2649,16 +2684,25 @@ function renderLiveAuditProgress(progress, fallbackElapsedSec = null, lifecycle 
   const pill = document.getElementById("s4StatePill");
   const pillTxt = document.getElementById("s4StatePillText");
 
-  const normLifecycle = String(lifecycle || "RUNNING").toUpperCase();
+  const modStates = progress.modules || {};
+  const hasFailedModule = Object.values(modStates).some((s) => String(s).toLowerCase() === "failed");
+  const rawLc = String(progress.overall_status || lifecycle || "RUNNING").toUpperCase();
+  const isPartial = rawLc === "PARTIALLY COMPLETED" || rawLc === "PARTIAL" || (rawLc === "COMPLETED" && hasFailedModule);
+  const normLifecycle = isPartial ? "PARTIALLY COMPLETED" : rawLc;
+
   if (liveStage) {
-    liveStage.classList.remove("hidden", "is-running", "is-completed", "is-failed");
-    if (normLifecycle === "COMPLETED") liveStage.classList.add("is-completed");
+    liveStage.classList.remove("hidden", "is-running", "is-completed", "is-partial", "is-failed");
+    if (normLifecycle === "PARTIALLY COMPLETED") liveStage.classList.add("is-partial");
+    else if (normLifecycle === "COMPLETED") liveStage.classList.add("is-completed");
     else if (normLifecycle === "FAILED") liveStage.classList.add("is-failed");
     else liveStage.classList.add("is-running");
   }
 
   if (pill && pillTxt) {
-    if (normLifecycle === "COMPLETED") {
+    if (normLifecycle === "PARTIALLY COMPLETED") {
+      pill.className = "s4-state-pill partial";
+      pillTxt.textContent = "Partially Completed";
+    } else if (normLifecycle === "COMPLETED") {
       pill.className = "s4-state-pill completed";
       pillTxt.textContent = "Completed";
     } else if (normLifecycle === "FAILED") {
@@ -2680,6 +2724,11 @@ function renderLiveAuditProgress(progress, fallbackElapsedSec = null, lifecycle 
       pctBadge.style.background = "#fdf0ee";
       pctBadge.style.color = "#92201b";
       pctBadge.style.borderColor = "#efc1bb";
+    } else if (normLifecycle === "PARTIALLY COMPLETED") {
+      pctBadge.textContent = pct !== null ? `${pct}%` : "Partial";
+      pctBadge.style.background = "#fef6e4";
+      pctBadge.style.color = "#8a5600";
+      pctBadge.style.borderColor = "#f0ca7d";
     } else {
       pctBadge.textContent = pct !== null ? `${pct}%` : "—";
       pctBadge.style.background = "";
@@ -2692,19 +2741,29 @@ function renderLiveAuditProgress(progress, fallbackElapsedSec = null, lifecycle 
   const elapsedVal = typeof progress.elapsed_seconds === "number"
     ? progress.elapsed_seconds
     : fallbackElapsedSec;
-  if (elapsedEl && typeof elapsedVal === "number" && Number.isFinite(elapsedVal)) {
-    elapsedEl.textContent = `${elapsedVal.toFixed(1)}s elapsed`;
+  if (elapsedEl) {
+    elapsedEl.textContent = (typeof elapsedVal === "number" && Number.isFinite(elapsedVal))
+      ? `${elapsedVal.toFixed(1)}s elapsed`
+      : "—";
   }
 
-  // Strictly real backend metrics (display "—" until backend reports them)
+  // Strictly real backend metrics (display "—" until backend reports them; reset stale counts)
   const m = progress.metrics || {};
-  if (m.real_rows !== null && m.real_rows !== undefined) {
-    const rEl = document.getElementById("s4LiveRealCounts");
-    if (rEl) rEl.textContent = `${formatNum(m.real_rows)} rows • ${formatNum(m.aligned_columns ?? 0)} aligned cols`;
+  const rEl = document.getElementById("s4LiveRealCounts");
+  if (rEl) {
+    if (m.real_rows !== null && m.real_rows !== undefined) {
+      rEl.textContent = `${formatNum(m.real_rows)} rows • ${formatNum(m.aligned_columns ?? 0)} aligned cols`;
+    } else {
+      rEl.textContent = "—";
+    }
   }
-  if (m.synth_rows !== null && m.synth_rows !== undefined) {
-    const sEl = document.getElementById("s4LiveSynthCounts");
-    if (sEl) sEl.textContent = `${formatNum(m.synth_rows)} rows • ${formatNum(m.aligned_columns ?? 0)} aligned cols`;
+  const sEl = document.getElementById("s4LiveSynthCounts");
+  if (sEl) {
+    if (m.synth_rows !== null && m.synth_rows !== undefined) {
+      sEl.textContent = `${formatNum(m.synth_rows)} rows • ${formatNum(m.aligned_columns ?? 0)} aligned cols`;
+    } else {
+      sEl.textContent = "—";
+    }
   }
 
   const realRole = document.getElementById("s4LiveRealRole");
@@ -2718,12 +2777,17 @@ function renderLiveAuditProgress(progress, fallbackElapsedSec = null, lifecycle 
       realRole.textContent = "In-sample exploratory reference";
     } else if (normLifecycle === "RUNNING") {
       realRole.textContent = "Examining reference dataset";
+    } else if (normLifecycle === "PARTIALLY COMPLETED") {
+      realRole.textContent = "Completed with partial failure";
     } else if (normLifecycle === "COMPLETED") {
       realRole.textContent = "Evaluation complete";
+    } else {
+      realRole.textContent = "Waiting to start";
     }
   }
   if (synthRole) {
-    if (normLifecycle === "COMPLETED") synthRole.textContent = "Evaluation complete";
+    if (normLifecycle === "PARTIALLY COMPLETED") synthRole.textContent = "Completed with partial failure";
+    else if (normLifecycle === "COMPLETED") synthRole.textContent = "Evaluation complete";
     else if (normLifecycle === "FAILED") synthRole.textContent = "Stopped on error";
     else if (m.aligned_columns !== null && m.aligned_columns !== undefined) synthRole.textContent = `Comparing ${formatNum(m.aligned_columns)} shared features`;
     else synthRole.textContent = "Preparing comparison";
@@ -2739,10 +2803,15 @@ function renderLiveAuditProgress(progress, fallbackElapsedSec = null, lifecycle 
     "s4MetricNumeric",
     m.numerical_columns !== null && m.numerical_columns !== undefined ? formatNum(m.numerical_columns) : "—"
   );
+  const candSub = m.candidates_budget_applied
+    ? "Evaluated (budget capped)"
+    : (m.candidates_mined !== null && m.candidates_mined !== undefined ? "1D / 2D candidates evaluated" : "1D / 2D candidates");
   setMetricTile(
     "s4TileCandidates",
     "s4MetricCandidates",
-    m.candidates_mined !== null && m.candidates_mined !== undefined ? formatNum(m.candidates_mined) : "—"
+    m.candidates_mined !== null && m.candidates_mined !== undefined ? formatNum(m.candidates_mined) : "—",
+    "s4MetricCandidatesSub",
+    candSub
   );
 
   if (m.evaluation_mode === "split_discovery_confirmation") {
@@ -2754,7 +2823,6 @@ function renderLiveAuditProgress(progress, fallbackElapsedSec = null, lifecycle 
   }
 
   // Update 4-Module Execution Timeline strictly from backend progress.modules
-  const modStates = progress.modules || {};
   const STATUS_LABEL_MAP = {
     waiting: "Waiting",
     running: "Running",
@@ -2788,20 +2856,96 @@ function renderLiveAuditProgress(progress, fallbackElapsedSec = null, lifecycle 
     }
   });
 
-  // Update Activity Feed strictly from backend progress.events
+  // Update Activity Feed strictly from backend progress.events (clear stale entries when empty)
   const events = Array.isArray(progress.events) ? progress.events : [];
   const feedList = document.getElementById("s4ActivityFeed");
   const feedCount = document.getElementById("s4FeedCount");
   if (feedCount) feedCount.textContent = `${events.length} event${events.length === 1 ? "" : "s"}`;
-  if (feedList && events.length > 0) {
-    feedList.innerHTML = events.map((ev) => {
-      const tone = ev.tone === "ok" ? "ok" : (ev.tone === "warn" ? "warn" : (ev.tone === "error" ? "error" : ""));
-      const tStr = typeof ev.t === "number" ? `${ev.t.toFixed(1)}s` : "—";
-      return `<li class="s4-feed-item ${tone}"><span class="s4-feed-time">${escapeHtml(tStr)}</span><span class="s4-feed-dot"></span><span>${escapeHtml(ev.label || "")}</span></li>`;
-    }).join("");
-    feedList.scrollTop = feedList.scrollHeight;
+  if (feedList) {
+    if (events.length > 0) {
+      feedList.innerHTML = events.map((ev) => {
+        const tone = ev.tone === "ok" ? "ok" : (ev.tone === "warn" ? "warn" : (ev.tone === "error" ? "error" : ""));
+        const tStr = typeof ev.t === "number" ? `${ev.t.toFixed(1)}s` : "—";
+        return `<li class="s4-feed-item ${tone}"><span class="s4-feed-time">${escapeHtml(tStr)}</span><span class="s4-feed-dot"></span><span>${escapeHtml(ev.label || "")}</span></li>`;
+      }).join("");
+      feedList.scrollTop = feedList.scrollHeight;
+    } else if (progress.telemetry_source === "reconstructed_summary") {
+      feedList.innerHTML = `<li class="s4-feed-item warn"><span class="s4-feed-time">—</span><span class="s4-feed-dot"></span><span>Detailed live event log was not recorded for this older audit session.</span></li>`;
+    } else {
+      feedList.innerHTML = `<li class="s4-feed-item"><span class="s4-feed-time">0.0s</span><span class="s4-feed-dot"></span><span>Waiting for execution events&hellip;</span></li>`;
+    }
   }
+}
 
+function _applyOutcomeBanner(finalProgress, totalElapsed, lifecycleLabel) {
+  const successBanner = document.getElementById("s4SuccessBanner");
+  const successTitle = document.getElementById("s4SuccessTitle");
+  const successSub = document.getElementById("s4SuccessSub");
+  const subEl = document.getElementById("s4PageSubtitle");
+  const modStates = finalProgress?.modules || {};
+  const doneMods = Object.values(modStates).filter((s) => s === "completed").length;
+  const skipMods = Object.values(modStates).filter((s) => s === "skipped" || s === "ineligible").length;
+  const failedModEntries = Object.entries(modStates).filter(([, s]) => s === "failed");
+  const isPartial = failedModEntries.length > 0 || String(lifecycleLabel || "").toUpperCase() === "PARTIALLY COMPLETED";
+  const modNameMap = {
+    statistical_similarity: "Statistical Similarity (M1)",
+    missing_patterns: "Missing Patterns (M2)",
+    authenticity_gaps: "Authenticity Gaps (M3)",
+    predictive_performance: "Predictive Performance (M4)",
+  };
+  if (successBanner) {
+    successBanner.classList.remove("hidden", "success", "partial");
+    successBanner.classList.add(isPartial ? "partial" : "success");
+  }
+  if (successTitle) {
+    successTitle.textContent = isPartial ? "Audit partially completed" : "Audit completed successfully";
+  }
+  if (successSub) {
+    const timeNote = (typeof totalElapsed === "number" && Number.isFinite(totalElapsed)) ? ` in ${totalElapsed.toFixed(1)}s` : "";
+    const skipNote = skipMods > 0 ? `, ${skipMods} skipped/ineligible` : "";
+    if (isPartial) {
+      const failNames = failedModEntries.map(([k]) => modNameMap[k] || k).join(", ") || "one or more modules";
+      successSub.textContent = `${doneMods} module${doneMods === 1 ? "" : "s"} completed, ${failedModEntries.length || 1} failed (${failNames})${skipNote}${timeNote}. Open the failed tab to review the error.`;
+    } else {
+      successSub.textContent = `${doneMods} module${doneMods === 1 ? "" : "s"} completed${skipNote}${timeNote}. Results are saved and ready to review.`;
+    }
+  }
+  if (subEl) {
+    subEl.textContent = isPartial
+      ? "Completed with partial module failure(s). Review module statuses before interpreting results."
+      : "All applicable audit modules finished. Review your findings in Step 5.";
+  }
+  return isPartial;
+}
+
+async function hydrateStep4FromSession(sessionId) {
+  if (!sessionId || State.isAuditRunning) return;
+  try {
+    const st = await API.getAuditStatus(sessionId);
+    if (State.isAuditRunning || State.activeSessionId !== sessionId) return;
+    const lc = String(st?.overall_status || st?.lifecycle_state || "").toUpperCase();
+    if (!st || !st.progress || (lc !== "COMPLETED" && lc !== "PARTIALLY COMPLETED" && lc !== "FAILED" && lc !== "RUNNING")) return;
+    const preView = document.getElementById("s4PreRunView");
+    const progressBox = document.getElementById("auditProgressBox");
+    const failureBanner = document.getElementById("s4FailureBanner");
+    preView?.classList.add("hidden");
+    progressBox?.classList.remove("hidden");
+    renderLiveAuditProgress(st.progress, st.duration_seconds ?? null, lc);
+    if (lc === "FAILED") {
+      document.getElementById("s4SuccessBanner")?.classList.add("hidden");
+      const failTitle = document.getElementById("s4FailureTitle");
+      const failSub = document.getElementById("s4FailureSub");
+      const failStage = st.progress?.failed_stage ? ` during ${st.progress.failed_stage.replace(/_/g, " ")}` : "";
+      if (failTitle) failTitle.textContent = `Analysis failed${failStage}`;
+      if (failSub) failSub.textContent = st.error_message || st.progress?.stage || "Audit execution stopped on error.";
+      failureBanner?.classList.remove("hidden");
+      State.lastAuditOutcome = "failed";
+    } else if (lc === "COMPLETED" || lc === "PARTIALLY COMPLETED") {
+      failureBanner?.classList.add("hidden");
+      const isPartial = _applyOutcomeBanner(st.progress, st.duration_seconds ?? null, lc);
+      State.lastAuditOutcome = isPartial ? "partial" : "completed";
+    }
+  } catch (_) {}
 }
 
 function initAuditExecution() {
@@ -3017,11 +3161,13 @@ async function handleRunAudit() {
         finalProgress = statusFinal?.progress || null;
       } catch (_) {}
     }
+    const finalOverall = String(auditRes?.overall_status || finalProgress?.overall_status || "COMPLETED").toUpperCase();
     if (finalProgress) {
-      renderLiveAuditProgress(finalProgress, totalElapsed, "COMPLETED");
+      renderLiveAuditProgress(finalProgress, totalElapsed, finalOverall);
     }
 
-    State.lastAuditOutcome = "completed";
+    const isPartialOutcome = _applyOutcomeBanner(finalProgress, totalElapsed, finalOverall);
+    State.lastAuditOutcome = isPartialOutcome ? "partial" : "completed";
     State.activeSessionId = ingestRes.session_id;
     updateActiveSessionChip(ingestRes.session_id);
     await refreshProvenance();
@@ -3054,33 +3200,6 @@ async function handleRunAudit() {
 
     // Unlock Step 5 in stepper without auto-leaving completion state
     State.workflow.maxUnlockedScreen = Math.max(State.workflow.maxUnlockedScreen || 4, 5);
-
-    const modStates = finalProgress?.modules || {};
-    const doneMods = Object.values(modStates).filter((s) => s === "completed").length;
-    const skipMods = Object.values(modStates).filter((s) => s === "skipped" || s === "ineligible").length;
-    const failedModEntries = Object.entries(modStates).filter(([, s]) => s === "failed");
-    const successSub = document.getElementById("s4SuccessSub");
-    const modNameMap = {
-      statistical_similarity: "Statistical Similarity (M1)",
-      missing_patterns: "Missing Patterns (M2)",
-      authenticity_gaps: "Authenticity Gaps (M3)",
-      predictive_performance: "Predictive Performance (M4)",
-    };
-    if (successSub) {
-      const skipNote = skipMods > 0 ? `, ${skipMods} skipped/ineligible` : "";
-      if (failedModEntries.length > 0) {
-        const failNames = failedModEntries.map(([k]) => modNameMap[k] || k).join(", ");
-        successSub.textContent = `${doneMods} module${doneMods === 1 ? "" : "s"} completed, ${failedModEntries.length} failed (${failNames})${skipNote} in ${totalElapsed.toFixed(1)}s. Open the failed tab to review the error.`;
-      } else {
-        successSub.textContent = `${doneMods} module${doneMods === 1 ? "" : "s"} completed${skipNote} in ${totalElapsed.toFixed(1)}s. Results are saved and ready to review.`;
-      }
-    }
-    if (subEl) {
-      subEl.textContent = failedModEntries.length > 0
-        ? "Completed with partial module failure(s). Review module statuses before interpreting results."
-        : "All applicable audit modules finished. Review your findings in Step 5.";
-    }
-    successBanner?.classList.remove("hidden");
   } catch (err) {
     clearInterval(elapsedTimer);
     State.lastAuditOutcome = "failed";
@@ -6430,16 +6549,6 @@ export async function refreshResultsOverview(sessionId = null) {
 
   const session = (State.sessions || []).find((s) => (s.id === sid || s.session_id === sid)) || null;
 
-  // Status badge
-  const badge = document.getElementById("s5AuditStatusBadge");
-  const badgeText = document.getElementById("s5AuditStatusText");
-  const lifecycle = String(session?.lifecycle_state || session?.status || "COMPLETED").toUpperCase();
-  const isCompleted = lifecycle === "COMPLETED" || lifecycle === "DONE" || sid === "benchmark";
-  if (badge && badgeText) {
-    badge.className = `s5-status-badge ${isCompleted ? "" : "status-pending"}`;
-    badgeText.textContent = isCompleted ? "AUDIT COMPLETED" : lifecycle.replace(/_/g, " ");
-  }
-
   // Completed On (strictly real backend timestamp)
   const completedEl = document.getElementById("s5MetaCompleted");
   if (completedEl) {
@@ -6477,19 +6586,27 @@ export async function refreshResultsOverview(sessionId = null) {
 
   // Check real availability of Module 4 (Downstream Predictive Utility) for this exact session
   let mod4Available = true;
+  let mod4Failed = false;
   let mod4Note = "Model performance using synthetic data, where applicable.";
   try {
     const utilRes = await API.getControlledUtility(sid);
-    const hasUtilityData = Boolean(
-      utilRes &&
-      !utilRes.error &&
-      utilRes.status !== "unavailable" &&
-      utilRes.status !== "skipped" &&
-      utilRes.status !== "ineligible"
-    );
-    if (!hasUtilityData) {
+    const uStat = String(utilRes?.status || "").toLowerCase();
+    if (uStat === "failed" || uStat === "error") {
       mod4Available = false;
-      mod4Note = "Not computed for this audit (no target column or ineligible).";
+      mod4Failed = true;
+      mod4Note = utilRes?.reason || utilRes?.message || "Predictive evaluation failed. Open the module to inspect or retry.";
+    } else {
+      const hasUtilityData = Boolean(
+        utilRes &&
+        !utilRes.error &&
+        uStat !== "unavailable" &&
+        uStat !== "skipped" &&
+        uStat !== "ineligible"
+      );
+      if (!hasUtilityData) {
+        mod4Available = false;
+        mod4Note = utilRes?.reason || "Not computed for this audit (no target column or ineligible).";
+      }
     }
   } catch (err) {
     // 404 means utility results were not produced for this audit
@@ -6499,6 +6616,16 @@ export async function refreshResultsOverview(sessionId = null) {
     }
   }
 
+  const badge = document.getElementById("s5AuditStatusBadge");
+  const badgeText = document.getElementById("s5AuditStatusText");
+  const rawOverall = String(session?.overall_status || session?.lifecycle_state || session?.status || "COMPLETED").toUpperCase();
+  const isPartialS5 = rawOverall === "PARTIALLY COMPLETED" || mod4Failed;
+  const isCompleted = !isPartialS5 && (rawOverall === "COMPLETED" || rawOverall === "DONE" || sid === "benchmark");
+  if (badge && badgeText) {
+    badge.className = `s5-status-badge ${isCompleted ? "" : "status-pending"}`;
+    badgeText.textContent = isPartialS5 ? "PARTIALLY COMPLETED" : (isCompleted ? "AUDIT COMPLETED" : rawOverall.replace(/_/g, " "));
+  }
+
   const cardMod4 = document.getElementById("s5CardMod4");
   const descMod4 = document.getElementById("s5DescMod4");
   const btnMod4 = document.getElementById("btnGoModule4");
@@ -6506,7 +6633,7 @@ export async function refreshResultsOverview(sessionId = null) {
   if (cardMod4) cardMod4.classList.toggle("is-unavailable", !mod4Available);
   if (descMod4) descMod4.textContent = mod4Note;
   if (btnMod4) btnMod4.classList.toggle("is-secondary", !mod4Available);
-  if (btnMod4Lbl) btnMod4Lbl.textContent = mod4Available ? "View Results" : "Not Available";
+  if (btnMod4Lbl) btnMod4Lbl.textContent = mod4Failed ? "View Error" : (mod4Available ? "View Results" : "Not Available");
 
   // Actual Analysis Modules count
   const modulesEl = document.getElementById("s5MetaModules");
@@ -6855,6 +6982,10 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
                   }
                 }
               }
+              try {
+                const sData = await API.getSessions();
+                if (sData && Array.isArray(sData.sessions)) State.sessions = sData.sessions;
+              } catch (_) {}
               await loadDownstreamUtilityTab(activeSid);
             } catch (err) {
               if (failBanner) {

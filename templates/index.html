@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="/static/css/components.css?v=20261229b">
   <link rel="stylesheet" href="/static/css/utilities.css?v=20261229b">
   <link rel="stylesheet" href="/static/css/redesign.css?v=20261229b">
-  <link rel="stylesheet" href="/static/css/workflow-steps.css?v=20261229b">
+  <link rel="stylesheet" href="/static/css/workflow-steps.css?v=20261229g">
   <link rel="stylesheet" href="/static/css/gfi-redesign.css?v=20261229b">
   <link rel="stylesheet" href="/static/css/agq-redesign.css?v=20261229b">
 
@@ -1855,7 +1855,7 @@
                   <div class="s4-metric-tile" id="s4TileCandidates">
                     <div class="s4-metric-label">Patterns Mined</div>
                     <div class="s4-metric-value" id="s4MetricCandidates">&mdash;</div>
-                    <div class="s4-metric-sub">1D / 2D candidates</div>
+                    <div class="s4-metric-sub" id="s4MetricCandidatesSub">1D / 2D candidates</div>
                   </div>
                   <div class="s4-metric-tile" id="s4TileSplit">
                     <div class="s4-metric-label">Evaluation Split</div>
@@ -1929,7 +1929,7 @@
                 <!-- Outcome Banner: Success -->
                 <div class="s4-outcome-banner success hidden" id="s4SuccessBanner">
                   <div>
-                    <h4 class="s4-outcome-title">Audit completed successfully</h4>
+                    <h4 class="s4-outcome-title" id="s4SuccessTitle">Audit completed successfully</h4>
                     <p class="s4-outcome-sub" id="s4SuccessSub">All applicable modules finished and results were saved.</p>
                   </div>
                   <div style="display:flex; gap:10px; flex-wrap:wrap;">
@@ -2909,6 +2909,6 @@
   </div>
 
   <!-- Main ES6 Application Orchestration -->
-  <script type="module" src="/static/js/app.js?v=20261229f"></script>
+  <script type="module" src="/static/js/app.js?v=20261229g"></script>
 </body>
 </html>

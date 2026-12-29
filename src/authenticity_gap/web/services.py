@@ -631,6 +631,187 @@ def _resolve_confirmation_df(
     return real_confirm, None
 
 
+def _derive_overall_status(lifecycle_state: Optional[str], mod_states: Optional[Dict[str, Any]] = None) -> str:
+    """Derive honest human-readable overall audit status without hiding partial module failures."""
+    lc = str(lifecycle_state or "EMPTY").upper()
+    if lc == "RUNNING":
+        return "RUNNING"
+    if lc == "FAILED":
+        return "FAILED"
+    if lc == "COMPLETED":
+        if isinstance(mod_states, dict) and any(str(v).lower() == "failed" for v in mod_states.values()):
+            return "PARTIALLY COMPLETED"
+        return "COMPLETED"
+    return lc
+
+
+def _build_session_progress_fallback(session: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Construct an honest progress payload from persisted report caches for legacy sessions
+    that predate persisted progress telemetry. Never fabricates activity events.
+    """
+    lifecycle = str(session.get("lifecycle_state") or "EMPTY").upper()
+    status = str(session.get("status") or "pending").lower()
+    pr = session.get("primary_report") if isinstance(session.get("primary_report"), dict) else None
+    gfi = session.get("global_fidelity_cache") if isinstance(session.get("global_fidelity_cache"), dict) else None
+    lrc = session.get("local_reality_coverage_cache") if isinstance(session.get("local_reality_coverage_cache"), dict) else None
+    agq = session.get("gap_quantification_cache") if isinstance(session.get("gap_quantification_cache"), dict) else None
+    util = session.get("utility_results") if isinstance(session.get("utility_results"), dict) else None
+
+    if not pr and not gfi and lifecycle != "COMPLETED":
+        return {
+            "pct": 0,
+            "stage": "Ready" if status != "failed" else (session.get("error_message") or "Failed"),
+            "elapsed_seconds": session.get("duration_seconds"),
+            "modules": {
+                "statistical_similarity": "waiting",
+                "missing_patterns": "waiting",
+                "predictive_performance": "waiting",
+                "authenticity_gaps": "waiting",
+            },
+            "metrics": {},
+            "events": [],
+            "overall_status": _derive_overall_status(lifecycle, None),
+        }
+
+    # Honest module statuses from actual saved artifacts
+    util_status_raw = str((util or {}).get("status") or "").lower()
+    if util is None:
+        m4_state = "skipped"
+    elif util_status_raw in ("completed", "ineligible", "skipped", "failed"):
+        m4_state = util_status_raw
+    elif util.get("trtr_baseline") or util.get("real_benchmark_trtr"):
+        m4_state = "completed"
+    else:
+        m4_state = "skipped"
+
+    mods = {
+        "statistical_similarity": "completed" if gfi else ("failed" if lifecycle == "FAILED" else "waiting"),
+        "missing_patterns": "completed" if (pr or lrc) else ("failed" if lifecycle == "FAILED" else "waiting"),
+        "predictive_performance": m4_state,
+        "authenticity_gaps": "completed" if agq else ("failed" if lifecycle == "FAILED" else "waiting"),
+    }
+
+    metrics: Dict[str, Any] = {}
+    r_rows = session.get("real_row_count")
+    if r_rows is None and session.get("real_df") is not None:
+        r_rows = len(session["real_df"])
+    s_rows = session.get("synth_row_count")
+    if s_rows is None and session.get("synth_df") is not None:
+        s_rows = len(session["synth_df"])
+    if r_rows is not None:
+        metrics["real_rows"] = int(r_rows)
+    if s_rows is not None:
+        metrics["synth_rows"] = int(s_rows)
+
+    sc = session.get("schema_comparison") or []
+    aligned_count = sum(
+        1 for c in sc
+        if isinstance(c, dict) and str(c.get("norm_status") or c.get("status") or "").lower() in ("match", "numeric_compatible")
+    )
+    if aligned_count > 0:
+        metrics["aligned_columns"] = aligned_count
+    elif gfi:
+        num_c = gfi.get("numerical_columns_count")
+        cat_c = gfi.get("categorical_columns_count")
+        if isinstance(num_c, int) and isinstance(cat_c, int) and num_c + cat_c > 0:
+            metrics["aligned_columns"] = num_c + cat_c
+
+    if gfi:
+        num_c = gfi.get("numerical_columns_count")
+        if isinstance(num_c, int):
+            metrics["numerical_columns"] = num_c
+
+    if pr:
+        kpis_pr = _extract_report_kpis(pr)
+        total_c = kpis_pr.get("total_candidates")
+        if total_c is not None and total_c > 0:
+            metrics["candidates_mined"] = int(total_c)
+        if pr.get("evaluation_mode"):
+            metrics["evaluation_mode"] = pr["evaluation_mode"]
+        if pr.get("discovery_row_count") is not None:
+            metrics["discovery_rows"] = int(pr["discovery_row_count"])
+        if pr.get("confirmation_row_count") is not None:
+            metrics["confirmation_rows"] = int(pr["confirmation_row_count"])
+
+    overall = _derive_overall_status(lifecycle, mods)
+    stage_msg = (
+        "Audit partially completed (one or more modules failed)."
+        if overall == "PARTIALLY COMPLETED"
+        else ("Audit completed! Persisted to disk." if overall == "COMPLETED" else (session.get("error_message") or "Ready"))
+    )
+    return {
+        "pct": 100 if lifecycle in ("COMPLETED", "FAILED") else 0,
+        "stage": stage_msg,
+        "elapsed_seconds": session.get("duration_seconds"),
+        "modules": mods,
+        "metrics": metrics,
+        "events": [],
+        "overall_status": overall,
+        "telemetry_source": "reconstructed_summary",
+    }
+
+
+def _write_session_json(session_id: str, sess_dir: Path, session: Dict[str, Any]) -> bool:
+    """Write session.json atomically-ish via temp file replace so readers never see partial JSON."""
+    progress_obj = session.get("progress") if isinstance(session.get("progress"), dict) else None
+    overall_status = _derive_overall_status(
+        session.get("lifecycle_state", "EMPTY"),
+        (progress_obj or {}).get("modules") if progress_obj else None,
+    )
+    serializable_data = {
+        "id": session.get("id"),
+        "name": session.get("name"),
+        "domain": session.get("domain", "General"),
+        "type": "custom",
+        "status": session.get("status", "pending"),
+        "lifecycle_state": session.get("lifecycle_state", "EMPTY"),
+        "overall_status": overall_status,
+        "created_at": session.get("created_at"),
+        "validation_timestamp": session.get("validation_timestamp"),
+        "harmonization_timestamp": session.get("harmonization_timestamp"),
+        "real_filename": session.get("real_filename"),
+        "synth_filename": session.get("synth_filename"),
+        "source_info": session.get("source_info"),
+        "reference_metadata": session.get("reference_metadata", {}),
+        "is_holdout_established": session.get("is_holdout_established", False),
+        "dataset_version": session.get("dataset_version", 1),
+        "column_mapping": session.get("column_mapping", {}),
+        "excluded_columns": session.get("excluded_columns", []),
+        "type_conversions": session.get("type_conversions", {}),
+        "sentinel_tokens": session.get("sentinel_tokens", []),
+        "real_row_count": len(session["real_df"]) if session.get("real_df") is not None else int(session.get("real_row_count") or 0),
+        "synth_row_count": len(session["synth_df"]) if session.get("synth_df") is not None else int(session.get("synth_row_count") or 0),
+        "transformation_audit_log": session.get("transformation_audit_log", []),
+        "validation_report": session.get("validation_report"),
+        "schema_comparison": session.get("schema_comparison", []),
+        "config": session.get("config", {}),
+        "primary_report": session.get("primary_report"),
+        "global_fidelity_cache": session.get("global_fidelity_cache"),
+        "local_reality_coverage_cache": session.get("local_reality_coverage_cache"),
+        "gap_quantification_cache": session.get("gap_quantification_cache"),
+        "utility_results": session.get("utility_results"),
+        "progress": progress_obj,
+        "duration_seconds": session.get("duration_seconds"),
+        "error_message": session.get("error_message"),
+    }
+    target_file = sess_dir / "session.json"
+    tmp_file = sess_dir / "session.json.tmp"
+    try:
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            json.dump(sanitize_for_json(serializable_data), f, separators=(',', ':'), allow_nan=False)
+        os.replace(tmp_file, target_file)
+        return True
+    except Exception as e:
+        print(f"Warning: failed to write session.json for {session_id}: {e}")
+        try:
+            if tmp_file.exists():
+                tmp_file.unlink()
+        except OSError:
+            pass
+        return False
+
+
 def persist_audit_session(session_id: str, overwrite_csvs: bool = False) -> None:
     """Safely persist custom audit session metadata, dataframes, and full reports to disk."""
     if session_id not in _AUDIT_SESSIONS:
@@ -704,44 +885,7 @@ def persist_audit_session(session_id: str, overwrite_csvs: bool = False) -> None
         if harm_synth_path.exists():
             session["harmonized_synth_csv_path"] = str(harm_synth_path)
 
-    serializable_data = {
-        "id": session.get("id"),
-        "name": session.get("name"),
-        "domain": session.get("domain", "General"),
-        "type": "custom",
-        "status": session.get("status", "pending"),
-        "lifecycle_state": session.get("lifecycle_state", "EMPTY"),
-        "created_at": session.get("created_at"),
-        "real_filename": session.get("real_filename"),
-        "synth_filename": session.get("synth_filename"),
-        "source_info": session.get("source_info"),
-        "reference_metadata": session.get("reference_metadata", {}),
-        "is_holdout_established": session.get("is_holdout_established", False),
-        "dataset_version": session.get("dataset_version", 1),
-        "column_mapping": session.get("column_mapping", {}),
-        "excluded_columns": session.get("excluded_columns", []),
-        "type_conversions": session.get("type_conversions", {}),
-        "sentinel_tokens": session.get("sentinel_tokens", []),
-        "real_row_count": len(session["real_df"]) if session.get("real_df") is not None else int(session.get("real_row_count") or 0),
-        "synth_row_count": len(session["synth_df"]) if session.get("synth_df") is not None else int(session.get("synth_row_count") or 0),
-        "transformation_audit_log": session.get("transformation_audit_log", []),
-        "validation_report": session.get("validation_report"),
-        "schema_comparison": session.get("schema_comparison", []),
-        "config": session.get("config", {}),
-        "primary_report": session.get("primary_report"),
-        "global_fidelity_cache": session.get("global_fidelity_cache"),
-        "local_reality_coverage_cache": session.get("local_reality_coverage_cache"),
-        "gap_quantification_cache": session.get("gap_quantification_cache"),
-        "utility_results": session.get("utility_results"),
-        "duration_seconds": session.get("duration_seconds"),
-        "error_message": session.get("error_message"),
-    }
-
-    try:
-        with open(sess_dir / "session.json", "w", encoding="utf-8") as f:
-            json.dump(sanitize_for_json(serializable_data), f, separators=(',', ':'), allow_nan=False)
-    except Exception as e:
-        print(f"Warning: failed to write session.json for {session_id}: {e}")
+    _write_session_json(session_id, sess_dir, session)
 
 
 def _load_single_session_from_disk(item: Path) -> Optional[str]:
@@ -768,7 +912,10 @@ def _load_single_session_from_disk(item: Path) -> Optional[str]:
             "type": "custom",
             "status": data.get("status", "completed"),
             "lifecycle_state": data.get("lifecycle_state", "COMPLETED"),
+            "overall_status": data.get("overall_status"),
             "created_at": data.get("created_at"),
+            "validation_timestamp": data.get("validation_timestamp"),
+            "harmonization_timestamp": data.get("harmonization_timestamp"),
             "real_csv_path": str(real_csv) if real_csv.exists() else None,
             "synth_csv_path": str(synth_csv) if synth_csv.exists() else None,
             "harmonized_real_csv_path": str(harm_real_csv) if harm_real_csv.exists() else None,
@@ -798,6 +945,7 @@ def _load_single_session_from_disk(item: Path) -> Optional[str]:
             "local_reality_coverage_cache": data.get("local_reality_coverage_cache"),
             "gap_quantification_cache": data.get("gap_quantification_cache"),
             "utility_results": data.get("utility_results"),
+            "progress": data.get("progress"),
             "duration_seconds": data.get("duration_seconds"),
             "error_message": data.get("error_message"),
             "config": data.get("config", {}),
@@ -997,6 +1145,17 @@ def get_audit_sessions_list() -> List[Dict[str, Any]]:
         if s.get("status") == "completed" and s.get("primary_report"):
             kpis = _extract_report_kpis(s["primary_report"])
 
+        s_progress = s.get("progress") if isinstance(s.get("progress"), dict) else None
+        s_mods = s_progress.get("modules") if isinstance(s_progress, dict) else None
+        if not s_mods and isinstance(s.get("utility_results"), dict):
+            u_st = str(s["utility_results"].get("status") or "").lower()
+            if u_st == "failed":
+                s_mods = {"predictive_performance": "failed"}
+        s_overall = s.get("overall_status") or _derive_overall_status(
+            s.get("lifecycle_state", "COMPLETED" if s.get("type") == "benchmark" else "EMPTY"),
+            s_mods,
+        )
+
         sessions.append({
             "id": sid,
             "session_id": sid,
@@ -1005,6 +1164,8 @@ def get_audit_sessions_list() -> List[Dict[str, Any]]:
             "type": s.get("type", "custom"),
             "status": s.get("status", "pending"),
             "lifecycle_state": s.get("lifecycle_state", "COMPLETED" if s.get("type") == "benchmark" else "EMPTY"),
+            "overall_status": s_overall,
+            "module_statuses": s_mods,
             "created_at": s.get("created_at"),
             "real_rows": real_rows,
             "synth_rows": synth_rows,
@@ -1415,6 +1576,7 @@ def create_and_ingest_custom_audit(
     )
 
     import time as _t_ing
+    _val_ts = datetime.now().isoformat()
     with pin_session(session_id):
         with _SESSION_LOCK:
             _AUDIT_SESSIONS[session_id] = {
@@ -1424,7 +1586,10 @@ def create_and_ingest_custom_audit(
                 "type": "custom",
                 "status": "validated",
                 "lifecycle_state": "VALIDATED",
-                "created_at": datetime.now().isoformat(),
+                "overall_status": "VALIDATED",
+                "created_at": _val_ts,
+                "validation_timestamp": _val_ts,
+                "harmonization_timestamp": None,
                 "_last_accessed": _t_ing.monotonic(),
                 "real_df": real_df,
                 "synth_df": synth_df,
@@ -1458,6 +1623,7 @@ def create_and_ingest_custom_audit(
 
         # Immediately establish harmonized working DataFrames while pinned
         apply_harmonization(_AUDIT_SESSIONS[session_id])
+        _AUDIT_SESSIONS[session_id]["harmonization_timestamp"] = datetime.now().isoformat()
 
         # Persist session to disk while pinned
         persist_audit_session(session_id)
@@ -1508,6 +1674,12 @@ def create_and_ingest_custom_audit(
             "type_mismatches": compat.type_mismatches,
         },
         "schema_comparison": schema_comparison,
+        "binary_target_candidates": [
+            c for c in real_df.columns
+            if c in synth_df.columns
+            and int(real_df[c].dropna().nunique()) == 2
+            and int(synth_df[c].dropna().nunique()) == 2
+        ],
         "real_preview": clean_df_preview(real_df, 5),
         "synth_preview": clean_df_preview(synth_df, 5),
     }
@@ -1543,18 +1715,50 @@ def execute_audit_analysis(
         "predictive_performance": _m4_initial,
         "authenticity_gaps": "waiting",
     }
+    import time as _time
+    _t_audit_start = _time.monotonic()
+    _events: List[Dict[str, Any]] = []
+    _metrics: Dict[str, Any] = {}
+    _active_stage_key = "harmonization"
+
+    def _elapsed() -> float:
+        return round(_time.monotonic() - _t_audit_start, 2)
+
+    def _emit_event(stage_key: str, label: str, tone: str = "info", module: Optional[str] = None, timestamp: Optional[str] = None) -> None:
+        ev: Dict[str, Any] = {
+            "t": _elapsed(),
+            "timestamp": timestamp or datetime.now().isoformat(),
+            "stage": stage_key,
+            "label": label,
+            "tone": tone,
+        }
+        if module:
+            ev["module"] = module
+        _events.append(ev)
 
     def _set_progress(stage: str, pct: int, **extra: Any) -> None:
-        prog = {"stage": stage, "pct": pct, "modules": dict(_mod_states)}
+        lc = session.get("lifecycle_state", "RUNNING")
+        prog: Dict[str, Any] = {
+            "stage": stage,
+            "pct": pct,
+            "elapsed_seconds": _elapsed(),
+            "modules": dict(_mod_states),
+            "metrics": dict(_metrics),
+            "events": list(_events),
+            "overall_status": _derive_overall_status(lc, _mod_states),
+            "telemetry_source": "live",
+        }
         prog.update(extra)
         session["progress"] = prog
 
     session["lifecycle_state"] = "RUNNING"
+    session["overall_status"] = "RUNNING"
     session["status"] = "running"
     session["error_message"] = None
+    _emit_event("audit_start", "Audit execution started.", tone="info")
+    if session.get("validation_timestamp"):
+        _emit_event("validation", "Dataset validation completed.", tone="ok", timestamp=session["validation_timestamp"])
     _set_progress("Harmonizing datasets & validating compatibility...", 10)
-    import time as _time
-    _t_audit_start = _time.monotonic()
 
     try:
         # Update column mapping if provided (replacing any superseded source key targeting the same column)
@@ -1563,6 +1767,8 @@ def execute_audit_analysis(
 
         # Apply harmonization pipeline to establish working datasets without mutating raw inputs
         harmonized_real, harmonized_synth = apply_harmonization(session)
+        _harm_ts = datetime.now().isoformat()
+        session["harmonization_timestamp"] = _harm_ts
 
         aligned_cols = [c for c in harmonized_real.columns if c in harmonized_synth.columns]
 
@@ -1571,6 +1777,17 @@ def execute_audit_analysis(
                 "Cannot execute audit: Reference and synthetic datasets share zero common features. "
                 "Please configure column mappings or select matching datasets."
             )
+
+        _metrics["real_rows"] = int(len(harmonized_real))
+        _metrics["synth_rows"] = int(len(harmonized_synth))
+        _metrics["aligned_columns"] = int(len(aligned_cols))
+        _emit_event(
+            "harmonization",
+            f"Harmonization completed ({len(aligned_cols)} aligned columns; {len(harmonized_real):,} real / {len(harmonized_synth):,} synthetic rows).",
+            tone="ok",
+            timestamp=_harm_ts,
+        )
+        _set_progress(f"Harmonized {len(aligned_cols)} aligned columns. Verifying compatibility...", 15)
 
         # Enforce validation hard blockers server-side (prevents bypassing e.g. N < 30 via API).
         # Reuse cached validation_report only when it matches the exact current dataset version,
@@ -1621,10 +1838,21 @@ def execute_audit_analysis(
         validate_dataset_compatibility(real_eval, synth_eval)
 
         # 1. Global Statistical Fidelity (across shared aligned features)
+        _active_stage_key = "statistical_similarity"
         _mod_states["statistical_similarity"] = "running"
+        _emit_event("module1_start", "Statistical Similarity evaluation started.", tone="info", module="statistical_similarity")
         _set_progress("Evaluating global statistical fidelity (Wasserstein & TVD)...", 25)
         glob_report = evaluate_global_fidelity(real_eval, synth_eval, random_state=42)
         _mod_states["statistical_similarity"] = "completed"
+        _gfi_val = None
+        if hasattr(glob_report, "global_fidelity_index"):
+            _gfi_val = glob_report.global_fidelity_index
+        elif isinstance(glob_report, dict):
+            _gfi_val = glob_report.get("global_fidelity_index")
+        if isinstance(_gfi_val, dict):
+            _gfi_val = _gfi_val.get("score") if _gfi_val.get("score") is not None else _gfi_val.get("value")
+        _gfi_suffix = f" (GFI: {float(_gfi_val):.1f})" if isinstance(_gfi_val, (int, float)) else ""
+        _emit_event("module1_done", f"Statistical Similarity completed{_gfi_suffix}.", tone="ok", module="statistical_similarity")
 
         # 2. Discovery vs Confirmation Split (prevents post-selection / data-snooping bias)
         min_infer_support = max(min_support, 20)
@@ -1650,23 +1878,45 @@ def execute_audit_analysis(
             evaluation_mode = "split_discovery_confirmation"
             is_independent_confirmation = True
             split_ratio_label = "50% discovery / 50% confirmation"
+            _metrics["evaluation_mode"] = evaluation_mode
+            _metrics["discovery_rows"] = int(len(real_discovery))
+            _metrics["confirmation_rows"] = int(len(real_confirmation))
+            _metrics["split_ratio"] = split_ratio_label
+            _emit_event(
+                "split",
+                f"Evaluation split: 50/50 discovery/confirmation ({len(real_discovery):,} / {len(real_confirmation):,} rows).",
+                tone="info",
+            )
         else:
             real_discovery = real_eval
             real_confirmation = real_eval
             evaluation_mode = "exploratory_in_sample"
             is_independent_confirmation = False
             split_ratio_label = "In-sample (insufficient rows for independent split)"
+            _metrics["evaluation_mode"] = evaluation_mode
+            _metrics["discovery_rows"] = int(len(real_eval))
+            _metrics["confirmation_rows"] = int(len(real_eval))
+            _metrics["split_ratio"] = split_ratio_label
+            _emit_event(
+                "split",
+                f"Evaluation split: in-sample exploratory ({len(real_eval):,} rows < {min_rows_for_split} min).",
+                tone="warn",
+            )
 
         # Fit Discretization Schema strictly on discovery data
+        _active_stage_key = "missing_patterns"
         _mod_states["missing_patterns"] = "running"
+        _emit_event("module2_start", "Missing Patterns evaluation started.", tone="info", module="missing_patterns")
         _set_progress("Fitting discretization schema strictly on discovery partition...", 40)
         num_cols = real_discovery.select_dtypes(include=[np.number]).columns.tolist()
+        _metrics["numerical_columns"] = int(len(num_cols))
         schema = fit_discretization_schema(
             real_discovery,
             numerical_columns=num_cols,
             sentinel_rules={"pdays": [-1]} if "pdays" in real_discovery.columns else {},
             num_quantiles=4,
         )
+        _emit_event("schema_fit", f"Discretization schema fit on {len(num_cols)} numeric feature{'s' if len(num_cols) != 1 else ''}.", tone="ok", module="missing_patterns")
 
         # 3. Mine Candidate Subgroups strictly on discovery data (confirmation data untouched).
         # Apply general adaptive guards (no hardcoded column names) to prevent ID/high-cardinality explosion.
@@ -1683,6 +1933,14 @@ def execute_audit_analysis(
             skip_id_like_categoricals=True,
             max_candidates=_max_candidates_budget,
             diagnostics=_mining_diag,
+        )
+        _metrics["candidates_mined"] = int(len(candidates))
+        _metrics["candidates_budget_applied"] = bool(_mining_diag.get("budget_applied"))
+        _emit_event(
+            "mining_done",
+            f"Mined {len(candidates):,} candidate subgroup pattern{'s' if len(candidates) != 1 else ''} (depth ≤ {max_dimension}, min support {min_support}).",
+            tone="warn" if _mining_diag.get("budget_applied") else "ok",
+            module="missing_patterns",
         )
 
         # 4. Evaluate Local Authenticity Gaps on confirmation partition (or exploratory in-sample)
@@ -1746,16 +2004,24 @@ def execute_audit_analysis(
             )
 
         _mod_states["missing_patterns"] = "completed"
-        # Free discovery partition before M4 preprocessing/training to reduce peak RAM on 512 MB hosts
-        import gc as _gc_m4
         _n_disc_rows = int(len(real_discovery))
         _n_candidates = int(len(candidates))
+        _emit_event(
+            "module2_done",
+            f"Missing Patterns completed ({_n_candidates:,} patterns evaluated).",
+            tone="ok",
+            module="missing_patterns",
+        )
+        # Free discovery partition before M4 preprocessing/training to reduce peak RAM on 512 MB hosts
+        import gc as _gc_m4
         del real_discovery, candidates
         _gc_m4.collect()
         # 5. Optional Downstream Utility Evaluation (isolated so M4 failure does not discard M1-M3)
+        _active_stage_key = "predictive_performance"
         utility_data = None
         if target_column:
             _mod_states["predictive_performance"] = "running"
+            _emit_event("module4_start", f"Predictive Performance started for target '{target_column}'.", tone="info", module="predictive_performance")
             _set_progress(f"Evaluating downstream predictive utility for target '{target_column}'...", 78)
             if target_column not in aligned_cols:
                 utility_data = {
@@ -1763,12 +2029,14 @@ def execute_audit_analysis(
                     "reason": f"Target column '{target_column}' is not present in both aligned datasets.",
                 }
                 _mod_states["predictive_performance"] = "ineligible"
+                _emit_event("module4_ineligible", f"Predictive Performance ineligible: {utility_data['reason']}", tone="warn", module="predictive_performance")
             elif real_eval[target_column].nunique() < 2 or synth_eval[target_column].nunique() < 2:
                 utility_data = {
                     "status": "ineligible",
                     "reason": f"Target column '{target_column}' must have at least 2 distinct classes in both datasets.",
                 }
                 _mod_states["predictive_performance"] = "ineligible"
+                _emit_event("module4_ineligible", f"Predictive Performance ineligible: {utility_data['reason']}", tone="warn", module="predictive_performance")
             else:
                 try:
                     utility_data = _run_utility_evaluation(
@@ -1781,18 +2049,28 @@ def execute_audit_analysis(
                     )
                     u_stat = str((utility_data or {}).get("status") or "completed").lower()
                     _mod_states["predictive_performance"] = u_stat if u_stat in ("completed", "ineligible", "skipped", "failed") else "completed"
+                    if _mod_states["predictive_performance"] == "completed":
+                        _emit_event("module4_done", f"Predictive Performance completed for '{target_column}' (TRTR & TSTR evaluated).", tone="ok", module="predictive_performance")
+                    elif _mod_states["predictive_performance"] == "ineligible":
+                        _emit_event("module4_ineligible", f"Predictive Performance ineligible: {(utility_data or {}).get('reason') or 'Target not eligible.'}", tone="warn", module="predictive_performance")
+                    elif _mod_states["predictive_performance"] == "failed":
+                        _emit_event("module4_failed", f"Predictive Performance failed: {(utility_data or {}).get('reason') or 'Evaluation failed.'}", tone="error", module="predictive_performance")
+                    else:
+                        _emit_event("module4_skipped", f"Predictive Performance skipped: {(utility_data or {}).get('reason') or ''}".strip(), tone="info", module="predictive_performance")
                 except Exception as m4_exc:
                     utility_data = {
                         "status": "failed",
                         "reason": f"Predictive utility evaluation failed: {m4_exc}",
                     }
                     _mod_states["predictive_performance"] = "failed"
+                    _emit_event("module4_failed", f"Predictive Performance failed: {m4_exc}", tone="error", module="predictive_performance")
         else:
             utility_data = {
                 "status": "skipped",
                 "reason": "No target column specified (unsupervised audit).",
             }
             _mod_states["predictive_performance"] = "skipped"
+            _emit_event("module4_skipped", "Predictive Performance skipped (no target column selected).", tone="info", module="predictive_performance")
 
         # Structure and serialize results (including explicit discovery/confirmation provenance)
         primary_rep_dict = local_report.to_dict()
@@ -1826,7 +2104,9 @@ def execute_audit_analysis(
         session["local_reality_coverage_cache"] = lrc_findings
 
         # Precompute and cache Module 3 (Authenticity Gap Quantification) findings
+        _active_stage_key = "authenticity_gaps"
         _mod_states["authenticity_gaps"] = "running"
+        _emit_event("module3_start", "Authenticity Gaps quantification started.", tone="info", module="authenticity_gaps")
         _set_progress("Quantifying authenticity gaps & statistical evidence...", 88)
         from authenticity_gap.gap_quantification import quantify_authenticity_gaps
         domain = session.get("domain", "General")
@@ -1848,6 +2128,13 @@ def execute_audit_analysis(
         agq_findings["split_ratio"] = split_ratio_label
         session["gap_quantification_cache"] = agq_findings
         _mod_states["authenticity_gaps"] = "completed"
+        _agq_count = len((agq_findings or {}).get("gaps") or (agq_findings or {}).get("findings") or [])
+        _emit_event(
+            "module3_done",
+            f"Authenticity Gaps completed ({_agq_count} gap finding{'s' if _agq_count != 1 else ''} assembled).",
+            tone="ok",
+            module="authenticity_gaps",
+        )
 
         resolved_pos_label = (
             utility_data.get("positive_class")
@@ -1864,15 +2151,32 @@ def execute_audit_analysis(
         session["duration_seconds"] = round(_time.monotonic() - _t_audit_start, 2)
         session["error_message"] = None
 
-        # Mark COMPLETED and persist so session.json always records COMPLETED;
-        # get_audit_status() waits to surface COMPLETED until _ACTIVE_ASYNC_AUDIT_SESSION
-        # is released right after persist_audit_session(), eliminating both races.
+        # Mark COMPLETED (lifecycle) and derive honest overall_status (COMPLETED vs PARTIALLY COMPLETED);
+        # persist before releasing _ACTIVE_ASYNC_AUDIT_SESSION so polling clients never see a half-saved state.
         global _ACTIVE_ASYNC_AUDIT_SESSION
+        _active_stage_key = "persistence"
         set_active_session_id(session_id)
+        _overall_status = _derive_overall_status("COMPLETED", _mod_states)
+        _final_stage = (
+            "Audit partially completed (one or more modules failed). Saved to disk."
+            if _overall_status == "PARTIALLY COMPLETED"
+            else "Audit completed! Persisted to disk."
+        )
+        _emit_event("report_ready", "Audit reports and summaries assembled.", tone="ok")
         session["status"] = "completed"
         session["lifecycle_state"] = "COMPLETED"
-        _set_progress("Audit completed! Persisted to disk.", 100)
+        session["overall_status"] = _overall_status
+        _set_progress(_final_stage, 100)
         persist_audit_session(session_id)
+        _sess_dir = _resolve_session_dir(session_id)
+        if _sess_dir is not None and (_sess_dir / "session.json").exists():
+            _emit_event(
+                "persisted",
+                "Audit results persisted to disk." if _overall_status == "COMPLETED" else "Partial audit results persisted to disk.",
+                tone="ok" if _overall_status == "COMPLETED" else "warn",
+            )
+            _set_progress(_final_stage, 100)
+            _write_session_json(session_id, _sess_dir, session)
         with _AUDIT_RUN_LOCK:
             if _ACTIVE_ASYNC_AUDIT_SESSION == session_id:
                 _ACTIVE_ASYNC_AUDIT_SESSION = None
@@ -1883,19 +2187,34 @@ def execute_audit_analysis(
         return {
             "status": "completed",
             "lifecycle_state": "COMPLETED",
+            "overall_status": _overall_status,
             "evaluated_subgroups": _n_candidates,
             "progress": session["progress"],
             "kpis": get_overview_kpis(session_id),
         }
     except Exception as e:
         _invalidate_session_outputs(session)
-        session["progress"] = {"stage": f"Audit failed: {str(e)}", "pct": 100}
+        if _active_stage_key in _mod_states and _mod_states[_active_stage_key] == "running":
+            _mod_states[_active_stage_key] = "failed"
+        _emit_event("failed", f"Audit failed during {_active_stage_key.replace('_', ' ')}: {str(e)}", tone="error")
+        session["progress"] = {
+            "stage": f"Audit failed: {str(e)}",
+            "pct": 100,
+            "elapsed_seconds": _elapsed(),
+            "failed_stage": _active_stage_key,
+            "modules": dict(_mod_states),
+            "metrics": dict(_metrics),
+            "events": list(_events),
+            "overall_status": "FAILED",
+            "telemetry_source": "live",
+        }
         session["error_message"] = str(e)
         with _AUDIT_RUN_LOCK:
             if _ACTIVE_ASYNC_AUDIT_SESSION == session_id:
                 _ACTIVE_ASYNC_AUDIT_SESSION = None
         session["status"] = "failed"
         session["lifecycle_state"] = "FAILED"
+        session["overall_status"] = "FAILED"
         try:
             persist_audit_session(session_id)
         except Exception as persist_err:
@@ -1949,14 +2268,20 @@ def start_audit_analysis_async(
     initial_progress = {
         "stage": "Starting authenticity-gap audit...",
         "pct": 5,
+        "elapsed_seconds": 0.0,
         "modules": {
             "statistical_similarity": "waiting",
             "missing_patterns": "waiting",
             "predictive_performance": "waiting" if target_column else "skipped",
             "authenticity_gaps": "waiting",
         },
+        "metrics": {},
+        "events": [],
+        "overall_status": "RUNNING",
+        "telemetry_source": "live",
     }
     session["lifecycle_state"] = "RUNNING"
+    session["overall_status"] = "RUNNING"
     session["status"] = "running"
     session["error_message"] = None
     session["progress"] = initial_progress
@@ -2023,22 +2348,27 @@ def get_audit_status(session_id: Optional[str] = None) -> Dict[str, Any]:
         }
     lifecycle = session.get("lifecycle_state", "EMPTY")
     status = session.get("status", "pending")
-    progress = session.get("progress", {
-        "pct": 100 if status == "completed" else 0,
-        "stage": "Ready" if status != "failed" else session.get("error_message", "Failed")
-    })
+    progress = session.get("progress")
+    if not isinstance(progress, dict) or (lifecycle == "COMPLETED" and not progress.get("metrics") and not progress.get("modules")):
+        progress = _build_session_progress_fallback(session)
+    else:
+        progress = dict(progress)
+        progress.setdefault("overall_status", _derive_overall_status(lifecycle, progress.get("modules")))
+    overall_status = _derive_overall_status(lifecycle, progress.get("modules"))
     # Keep reporting RUNNING until the async worker finishes persisting and releases its slot
     with _AUDIT_RUN_LOCK:
         still_active_async = (_ACTIVE_ASYNC_AUDIT_SESSION == session["id"])
     if still_active_async and lifecycle == "COMPLETED":
         lifecycle = "RUNNING"
         status = "running"
-        progress = {**(progress if isinstance(progress, dict) else {}), "pct": 98, "stage": "Saving audit results to disk..."}
+        overall_status = "RUNNING"
+        progress = {**progress, "pct": 98, "stage": "Saving audit results to disk...", "overall_status": "RUNNING"}
     resp: Dict[str, Any] = {
         "session_id": session["id"],
         "name": session.get("name", session["id"]),
         "status": status,
         "lifecycle_state": lifecycle,
+        "overall_status": overall_status,
         "progress": progress,
         "error_message": session.get("error_message"),
         "duration_seconds": session.get("duration_seconds"),
@@ -2991,16 +3321,35 @@ def start_m4_evaluation_async(
             }
         _ACTIVE_ASYNC_AUDIT_SESSION = session_id
 
-    prev_progress = dict(session.get("progress") or {})
+    prev_progress = dict(session.get("progress") or _build_session_progress_fallback(session))
     prev_mods = dict(prev_progress.get("modules") or {})
+    prev_metrics = dict(prev_progress.get("metrics") or {})
+    prev_events = list(prev_progress.get("events") or [])
+    base_elapsed = float(prev_progress.get("elapsed_seconds") or session.get("duration_seconds") or 0.0)
+    import time as _m4_time
+    _m4_t0 = _m4_time.monotonic()
     prev_mods["predictive_performance"] = "running"
+    prev_events.append({
+        "t": round(base_elapsed, 2),
+        "timestamp": datetime.now().isoformat(),
+        "stage": "module4_start",
+        "label": f"Predictive Performance evaluation started for target '{target_column}'.",
+        "tone": "info",
+        "module": "predictive_performance",
+    })
     session["lifecycle_state"] = "RUNNING"
+    session["overall_status"] = "RUNNING"
     session["status"] = "running"
     session["error_message"] = None
     session["progress"] = {
+        **prev_progress,
         "stage": f"Evaluating TRTR & TSTR predictive utility for '{target_column}'...",
         "pct": 75,
+        "elapsed_seconds": round(base_elapsed, 2),
         "modules": prev_mods,
+        "metrics": prev_metrics,
+        "events": prev_events,
+        "overall_status": "RUNNING",
     }
 
     def _worker() -> None:
@@ -3034,25 +3383,68 @@ def start_m4_evaluation_async(
                 prev_mods["predictive_performance"] = (
                     r_stat if r_stat in ("completed", "ineligible", "skipped", "failed") else "completed"
                 )
+                _m4_dt = round(base_elapsed + (_m4_time.monotonic() - _m4_t0), 2)
+                _ev_tone = "ok" if r_stat == "completed" else ("warn" if r_stat in ("ineligible", "skipped") else "error")
+                _ev_msg = (
+                    f"Predictive Performance completed for '{target_column}' (TRTR & TSTR evaluated)."
+                    if r_stat == "completed"
+                    else f"Predictive Performance {r_stat} for '{target_column}': {res.get('reason') or ''}".strip()
+                )
+                prev_events.append({
+                    "t": _m4_dt,
+                    "timestamp": datetime.now().isoformat(),
+                    "stage": "module4_done" if r_stat == "completed" else f"module4_{r_stat}",
+                    "label": _ev_msg,
+                    "tone": _ev_tone,
+                    "module": "predictive_performance",
+                })
+                _overall = _derive_overall_status("COMPLETED", prev_mods)
                 session["status"] = "completed"
                 session["lifecycle_state"] = "COMPLETED"
+                session["overall_status"] = _overall
                 session["progress"] = {
+                    **prev_progress,
                     "stage": f"Module 4 evaluation finished ({r_stat}).",
                     "pct": 100,
+                    "elapsed_seconds": _m4_dt,
                     "modules": prev_mods,
+                    "metrics": prev_metrics,
+                    "events": prev_events,
+                    "overall_status": _overall,
                 }
                 if session.get("type") != "benchmark":
                     persist_audit_session(session_id)
         except Exception as exc:
             prev_mods["predictive_performance"] = "failed"
+            _m4_dt = round(base_elapsed + (_m4_time.monotonic() - _m4_t0), 2)
+            prev_events.append({
+                "t": _m4_dt,
+                "timestamp": datetime.now().isoformat(),
+                "stage": "module4_failed",
+                "label": f"Predictive Performance failed for '{target_column}': {exc}",
+                "tone": "error",
+                "module": "predictive_performance",
+            })
             session["status"] = "failed"
             session["lifecycle_state"] = "FAILED"
+            session["overall_status"] = "FAILED"
             session["error_message"] = str(exc)
             session["progress"] = {
+                **prev_progress,
                 "stage": f"Module 4 evaluation failed: {exc}",
                 "pct": 100,
+                "elapsed_seconds": _m4_dt,
+                "failed_stage": "predictive_performance",
                 "modules": prev_mods,
+                "metrics": prev_metrics,
+                "events": prev_events,
+                "overall_status": "FAILED",
             }
+            if session.get("type") != "benchmark":
+                try:
+                    persist_audit_session(session_id)
+                except Exception:
+                    pass
         finally:
             with _AUDIT_RUN_LOCK:
                 if _ACTIVE_ASYNC_AUDIT_SESSION == session_id:

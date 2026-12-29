@@ -2632,6 +2632,16 @@ body.workflow-active .content-body {
   background: var(--av-ok-solid);
 }
 
+.s4-state-pill.partial {
+  background: #fef6e4;
+  border-color: #f0ca7d;
+  color: #8a5600;
+}
+
+.s4-state-pill.partial .s4-pill-dot {
+  background: #c87f0a;
+}
+
 .s4-state-pill.failed {
   background: var(--av-err-bg);
   border-color: var(--av-err-border);
@@ -2919,6 +2929,11 @@ body.workflow-active .content-body {
   background: linear-gradient(180deg, #f3faf5 0%, #fdfcfa 55%);
 }
 
+.s4-live-stage.is-partial {
+  border-color: #f0ca7d;
+  background: linear-gradient(180deg, #fffaf0 0%, #fdfcfa 55%);
+}
+
 .s4-live-stage.is-failed {
   border-color: var(--av-err-border);
   background: linear-gradient(180deg, #fdf4f3 0%, #fdfcfa 55%);
@@ -3163,6 +3178,10 @@ body.workflow-active .content-body {
 
 .s4-live-stage.is-completed .s4-progress-fill {
   background: var(--av-ok-solid);
+}
+
+.s4-live-stage.is-partial .s4-progress-fill {
+  background: #c87f0a;
 }
 
 .s4-live-stage.is-failed .s4-progress-fill {
@@ -3438,6 +3457,12 @@ body.workflow-active .content-body {
   background: var(--av-ok-bg);
   border: 1px solid var(--av-ok-border);
   color: var(--av-ok-ink);
+}
+
+.s4-outcome-banner.partial {
+  background: #fef6e4;
+  border: 1px solid #f0ca7d;
+  color: #8a5600;
 }
 
 .s4-outcome-banner.failure {
