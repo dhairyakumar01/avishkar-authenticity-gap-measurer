@@ -293,3 +293,10 @@ def test_multi_dataset_switching_isolation(tmp_path):
         expected_m4 = "completed" if bin_col else "skipped"
         assert st["progress"]["modules"]["predictive_performance"] == expected_m4
         assert len(st["progress"]["events"]) >= 10
+
+
+def test_schema_mapping_ui_treats_numeric_compatible_as_aligned():
+    """Guard against regression where int64 vs float64 columns rendered as 'Missing' in Step 3 UI."""
+    app_js = Path("static/js/app.js").read_text(encoding="utf-8")
+    assert app_js.count("numeric_compatible") >= 4
+

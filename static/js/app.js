@@ -1283,7 +1283,11 @@ function updateCompatibilityBanner(schemaStatus, validationReport, schemaCompari
     : (State.uploadWorkspace.ingestResult?.schema_comparison || []);
 
   const totalCols = comparison.length;
-  const matchCols = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "match").length;
+  const _isAligned = (c) => {
+    const st = (c.norm_status || c.status || "").toLowerCase();
+    return st === "match" || st === "numeric_compatible";
+  };
+  const matchCols = comparison.filter(_isAligned).length;
   const typeMismatches = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "type_mismatch").length;
   const missingInSynth = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "missing_in_synth").length;
   const extraInSynth = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "extra_in_synth").length;
@@ -1556,7 +1560,10 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
     : (State.uploadWorkspace.ingestResult?.schema_comparison || []);
 
   const totalCols = comparison.length;
-  const alignedCols = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "match").length;
+  const alignedCols = comparison.filter((c) => {
+    const st = (c.norm_status || c.status || "").toLowerCase();
+    return st === "match" || st === "numeric_compatible";
+  }).length;
   const mismatchCols = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "type_mismatch").length;
   const unresolvedCols = comparison.filter(c => {
     const st = (c.norm_status || c.status || "").toLowerCase();
@@ -1596,10 +1603,12 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
       let statusBadge = "";
       let rowStatusCategory = "aligned";
       let synthCell = "";
-      if (normStatus === "match") {
+      if (normStatus === "match" || normStatus === "numeric_compatible") {
         rowStatusCategory = "aligned";
-        statusBadge = `<span class="s3-status-matched"><span class="s3-status-matched-dot">&#10003;</span> Matched</span>`;
-        synthCell = `<span class="s3-map-col-name">${escapeHtml(colName)}</span><span class="s3-map-type-hint">${escapeHtml(synthType)}</span>`;
+        const compatTitle = normStatus === "numeric_compatible" ? ' title="Compatible numeric types (aligned automatically)"' : "";
+        statusBadge = `<span class="s3-status-matched"${compatTitle}><span class="s3-status-matched-dot">&#10003;</span> Matched</span>`;
+        const compatHint = normStatus === "numeric_compatible" ? " · compatible" : "";
+        synthCell = `<span class="s3-map-col-name">${escapeHtml(colName)}</span><span class="s3-map-type-hint">${escapeHtml(synthType)}${compatHint}</span>`;
       } else {
         if (normStatus === "type_mismatch") {
           rowStatusCategory = "mismatch";
@@ -2622,7 +2631,10 @@ function syncRunAnalysisContext() {
   setTxt("s4MetaDomain", `Domain: ${activeDom}`);
 
   const comp = ingestRes?.schema_comparison || [];
-  const alignedCount = comp.filter((c) => (c.norm_status || c.status || "").toLowerCase() === "match").length;
+  const alignedCount = comp.filter((c) => {
+    const st = (c.norm_status || c.status || "").toLowerCase();
+    return st === "match" || st === "numeric_compatible";
+  }).length;
   setTxt("s4MetaAligned", comp.length > 0 ? `Aligned cols: ${alignedCount}` : "Aligned cols: —");
 
   const minSupp = parseInt(document.getElementById("cfgMinSupport")?.value || "10", 10);
