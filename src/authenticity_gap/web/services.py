@@ -664,22 +664,42 @@ def persist_audit_session(session_id: str, overwrite_csvs: bool = False) -> None
         session["synth_csv_path"] = str(synth_path)
 
     harm_real_path = sess_dir / "harmonized_real.csv"
-    if session.get("harmonized_real_df") is not None and (overwrite_csvs or not harm_real_path.exists()):
-        try:
-            session["harmonized_real_df"].to_csv(harm_real_path, sep=";", index=False)
-        except Exception as e:
-            print(f"Warning: failed to persist harmonized_real_df for {session_id}: {e}")
-    if harm_real_path.exists():
-        session["harmonized_real_csv_path"] = str(harm_real_path)
+    harm_real_df = session.get("harmonized_real_df")
+    if harm_real_df is not None and harm_real_df is session.get("real_df"):
+        # Unaltered alias of real_df: skip redundant CSV write and disk duplication
+        if overwrite_csvs and harm_real_path.exists():
+            try:
+                harm_real_path.unlink()
+            except OSError:
+                pass
+        session["harmonized_real_csv_path"] = None
+    else:
+        if harm_real_df is not None and (overwrite_csvs or not harm_real_path.exists()):
+            try:
+                harm_real_df.to_csv(harm_real_path, sep=";", index=False)
+            except Exception as e:
+                print(f"Warning: failed to persist harmonized_real_df for {session_id}: {e}")
+        if harm_real_path.exists():
+            session["harmonized_real_csv_path"] = str(harm_real_path)
 
     harm_synth_path = sess_dir / "harmonized_synth.csv"
-    if session.get("harmonized_synth_df") is not None and (overwrite_csvs or not harm_synth_path.exists()):
-        try:
-            session["harmonized_synth_df"].to_csv(harm_synth_path, sep=";", index=False)
-        except Exception as e:
-            print(f"Warning: failed to persist harmonized_synth_df for {session_id}: {e}")
-    if harm_synth_path.exists():
-        session["harmonized_synth_csv_path"] = str(harm_synth_path)
+    harm_synth_df = session.get("harmonized_synth_df")
+    if harm_synth_df is not None and harm_synth_df is session.get("synth_df"):
+        # Unaltered alias of synth_df: skip redundant CSV write and disk duplication
+        if overwrite_csvs and harm_synth_path.exists():
+            try:
+                harm_synth_path.unlink()
+            except OSError:
+                pass
+        session["harmonized_synth_csv_path"] = None
+    else:
+        if harm_synth_df is not None and (overwrite_csvs or not harm_synth_path.exists()):
+            try:
+                harm_synth_df.to_csv(harm_synth_path, sep=";", index=False)
+            except Exception as e:
+                print(f"Warning: failed to persist harmonized_synth_df for {session_id}: {e}")
+        if harm_synth_path.exists():
+            session["harmonized_synth_csv_path"] = str(harm_synth_path)
 
     serializable_data = {
         "id": session.get("id"),
@@ -1500,11 +1520,37 @@ def execute_audit_analysis(
                 "Please configure column mappings or select matching datasets."
             )
 
-        # Enforce validation hard blockers server-side (prevents bypassing e.g. N < 30 via API)
-        # Respects opt-in sentinel_tokens so resolved Case 14 warnings never silently reappear (FIN-03).
+        # Enforce validation hard blockers server-side (prevents bypassing e.g. N < 30 via API).
+        # Reuse cached validation_report only when it matches the exact current dataset version,
+        # target column, and harmonization state; otherwise re-evaluate.
         if session.get("real_df") is not None and session.get("synth_df") is not None:
-            vr = _evaluate_session_validation(session, target_column=target_column)
-            session["validation_report"] = vr
+            vr = session.get("validation_report")
+            eff_target = target_column if target_column is not None else (session.get("config") or {}).get("target_column")
+            def _norm_target(val: Any) -> Optional[str]:
+                if val is None:
+                    return None
+                s = str(val).strip()
+                return None if (not s or s == "None specified") else s
+
+            vr_valid_cache = False
+            if (
+                isinstance(vr, dict)
+                and not column_mapping
+                and "harmonization_summary" in vr
+                and "reference_reality" in vr
+            ):
+                vr_hs = vr.get("harmonization_summary") or {}
+                vr_rr = vr.get("reference_reality") or {}
+                vr_valid_cache = (
+                    vr.get("dataset_version") == session.get("dataset_version", 1)
+                    and _norm_target(vr_rr.get("target_column")) == _norm_target(eff_target)
+                    and (vr_hs.get("column_mapping") or {}) == (session.get("column_mapping") or {})
+                    and set(vr_hs.get("excluded_columns") or []) == set(session.get("excluded_columns") or [])
+                    and (vr_hs.get("type_conversions") or {}) == (session.get("type_conversions") or {})
+                )
+            if not vr_valid_cache:
+                vr = _evaluate_session_validation(session, target_column=target_column)
+                session["validation_report"] = vr
             hard_blockers = [
                 f for f in (vr.get("findings") or [])
                 if f.get("severity") == "hard_blocker" and f.get("status") != "resolved"
@@ -1516,8 +1562,8 @@ def execute_audit_analysis(
                 ) or "Unresolved validation hard blocker(s)."
                 raise ValueError(f"Audit blocked by unresolved validation hard blocker(s): {reasons}")
 
-        real_eval = harmonized_real[aligned_cols].copy()
-        synth_eval = harmonized_synth[aligned_cols].copy()
+        real_eval = harmonized_real if aligned_cols == list(harmonized_real.columns) else harmonized_real[aligned_cols]
+        synth_eval = harmonized_synth if aligned_cols == list(harmonized_synth.columns) else harmonized_synth[aligned_cols]
 
         # Validate dataset compatibility on aligned comparison features
         validate_dataset_compatibility(real_eval, synth_eval)
@@ -1567,13 +1613,21 @@ def execute_audit_analysis(
             num_quantiles=4,
         )
 
-        # 3. Mine Candidate Subgroups strictly on discovery data (confirmation data untouched)
+        # 3. Mine Candidate Subgroups strictly on discovery data (confirmation data untouched).
+        # Apply general adaptive guards (no hardcoded column names) to prevent ID/high-cardinality explosion.
         session["progress"] = {"stage": "Mining 1D marginals & 2D candidate conjunction slices...", "pct": 55}
+        _max_candidates_budget = 6000
+        _max_pair_card = 50
+        _mining_diag: Dict[str, Any] = {}
         candidates = mine_candidate_subgroups(
             train_df=real_discovery,
             schema=schema,
             max_dimension=max_dimension,
             min_training_support=min_support,
+            max_pair_cardinality=_max_pair_card,
+            skip_id_like_categoricals=True,
+            max_candidates=_max_candidates_budget,
+            diagnostics=_mining_diag,
         )
 
         # 4. Evaluate Local Authenticity Gaps on confirmation partition (or exploratory in-sample)
@@ -1588,6 +1642,39 @@ def execute_audit_analysis(
             equivalence_margin_delta=equivalence_delta,
             fdr_q_level=0.05,
         )
+        _skipped_id_cols = _mining_diag.get("skipped_id_cols") or []
+        _skipped_pair_cols = _mining_diag.get("skipped_pair_cols") or []
+        _skipped_huge_pairs = int(_mining_diag.get("skipped_huge_pairs") or 0)
+        if _skipped_id_cols:
+            local_report.warnings.append(
+                f"Skipped {len(_skipped_id_cols)} near-unique ID/timestamp/text column(s) from subgroup mining "
+                f"({', '.join(_skipped_id_cols[:5])}{'...' if len(_skipped_id_cols) > 5 else ''}) "
+                "because nearly every row is unique."
+            )
+        if _skipped_pair_cols:
+            local_report.warnings.append(
+                f"Excluded {len(_skipped_pair_cols)} high-cardinality column(s) (>{_max_pair_card} categories) "
+                f"from 2D pairwise conjunctions ({', '.join(_skipped_pair_cols[:5])}{'...' if len(_skipped_pair_cols) > 5 else ''}); "
+                "1D checks remain included."
+            )
+        if _skipped_huge_pairs > 0:
+            local_report.warnings.append(
+                f"Skipped {_skipped_huge_pairs} pairwise column combination(s) whose cartesian product exceeded 1,000,000 cells."
+            )
+        if _mining_diag.get("budget_applied"):
+            _total_before = int(_mining_diag.get("total_before_budget") or len(candidates))
+            _kept = int(_mining_diag.get("kept_candidates") or len(candidates))
+            _dim1_dropped = int(_mining_diag.get("dim1_dropped") or 0)
+            if _dim1_dropped > 0:
+                local_report.warnings.append(
+                    f"Candidate subgroup budget applied: evaluated {_kept:,} of {_total_before:,} candidates "
+                    f"(highest-support 1D marginals kept; {_dim1_dropped:,} lower-support 1D marginals and all 2D/3D slices omitted)."
+                )
+            else:
+                local_report.warnings.append(
+                    f"Candidate subgroup budget applied: evaluated {_kept:,} of {_total_before:,} candidates "
+                    "(all 1D marginals kept; remaining budget filled with highest-support 2D/3D slices)."
+                )
         if not is_independent_confirmation:
             local_report.warnings.insert(
                 0,
@@ -2087,6 +2174,39 @@ def _format_global_fidelity_dict(rep: Any, session: Optional[Dict[str, Any]] = N
                 s_p = m.category_proportions_synthetic.get(c_name, 0.0)
                 largest_signed_diff = s_p - r_p
 
+        # Cap serialized category payloads for high-cardinality columns to avoid multi-MB JSON spikes
+        # while keeping exact TVD, novel/dropped counts, total_categories, and largest_shift_* over ALL categories.
+        _max_cat_display = 50
+        _all_cat_keys = list(set(m.category_proportions_real.keys()) | set(m.category_proportions_synthetic.keys()))
+        _is_truncated = len(_all_cat_keys) > _max_cat_display
+        if _is_truncated:
+            _display_keys = sorted(
+                _all_cat_keys,
+                key=lambda k: max(m.category_proportions_real.get(k, 0.0), m.category_proportions_synthetic.get(k, 0.0)),
+                reverse=True,
+            )[:_max_cat_display]
+            if largest_cat is not None and largest_cat not in _display_keys:
+                _display_keys[-1] = largest_cat
+            _ser_real_props = {k: m.category_proportions_real[k] for k in _display_keys if k in m.category_proportions_real}
+            _ser_synth_props = {k: m.category_proportions_synthetic[k] for k in _display_keys if k in m.category_proportions_synthetic}
+            _chart_data = {
+                "categories": _display_keys,
+                "real_proportions": [round(m.category_proportions_real.get(k, 0.0), 4) for k in _display_keys],
+                "synthetic_proportions": [round(m.category_proportions_synthetic.get(k, 0.0), 4) for k in _display_keys],
+                "display_truncated": True,
+                "total_categories": len(_all_cat_keys),
+            }
+        else:
+            _ser_real_props = m.category_proportions_real
+            _ser_synth_props = m.category_proportions_synthetic
+            _chart_data = getattr(m, "category_chart_data", None) or {
+                "categories": list(m.category_proportions_real.keys()),
+                "real_proportions": [round(v, 4) for v in m.category_proportions_real.values()],
+                "synthetic_proportions": [round(m.category_proportions_synthetic.get(k, 0.0), 4) for k in m.category_proportions_real.keys()],
+            }
+        _ser_novel = list(m.novel_categories[:_max_cat_display])
+        _ser_dropped = list(m.dropped_categories[:_max_cat_display])
+
         feature_dists[col] = {
             "name": col,
             "type": "categorical",
@@ -2095,21 +2215,24 @@ def _format_global_fidelity_dict(rep: Any, session: Optional[Dict[str, Any]] = N
             "severity": severity,
             "comparison_context": f"Comparing categorical proportions and Total Variation Distance of '{col}' between Real Reference and Synthetic datasets.",
             "interpretation": m.interpretation,
-            "chart_data": getattr(m, "category_chart_data", None) or {
-                "categories": list(m.category_proportions_real.keys()),
-                "real_proportions": [round(v, 4) for v in m.category_proportions_real.values()],
-                "synthetic_proportions": [round(m.category_proportions_synthetic.get(k, 0.0), 4) for k in m.category_proportions_real.keys()],
-            },
-            "novel_categories": list(m.novel_categories),
-            "dropped_categories": list(m.dropped_categories),
-            "category_proportions_real": m.category_proportions_real,
-            "category_proportions_synthetic": m.category_proportions_synthetic,
+            "chart_data": _chart_data,
+            "novel_categories": _ser_novel,
+            "dropped_categories": _ser_dropped,
+            "novel_categories_count": len(m.novel_categories),
+            "dropped_categories_count": len(m.dropped_categories),
+            "display_truncated": _is_truncated,
+            "category_proportions_real": _ser_real_props,
+            "category_proportions_synthetic": _ser_synth_props,
             "detailed_stats": {
                 "real_missing": m.real_missing_count,
                 "synthetic_missing": m.synthetic_missing_count,
                 "total_categories": len(m.category_proportions_real),
-                "novel_categories": list(m.novel_categories),
-                "dropped_categories": list(m.dropped_categories),
+                "displayed_categories_count": len(_ser_real_props),
+                "display_truncated": _is_truncated,
+                "novel_categories": _ser_novel,
+                "dropped_categories": _ser_dropped,
+                "novel_categories_count": len(m.novel_categories),
+                "dropped_categories_count": len(m.dropped_categories),
                 "largest_shift_cat": largest_cat,
                 "largest_shift_diff": round(largest_diff, 4) if largest_diff >= 0 else 0.0,
                 "largest_shift_signed_diff": round(largest_signed_diff, 4),

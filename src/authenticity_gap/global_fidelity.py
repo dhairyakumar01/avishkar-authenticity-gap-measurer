@@ -311,6 +311,8 @@ def compute_frobenius_correlation_error(
     real_df: pd.DataFrame,
     synthetic_df: pd.DataFrame,
     numeric_columns: Sequence[str],
+    precomputed_real_corr: Optional[pd.DataFrame] = None,
+    precomputed_synth_corr: Optional[pd.DataFrame] = None,
 ) -> Tuple[Optional[float], Optional[float], Dict[str, Any]]:
     """
     Compute Frobenius correlation-matrix error between real and synthetic data
@@ -330,8 +332,16 @@ def compute_frobenius_correlation_error(
         }
     
     try:
-        r_corr = real_df[valid_num_cols].corr(method="pearson").to_numpy(dtype=float)
-        s_corr = synthetic_df[valid_num_cols].corr(method="pearson").to_numpy(dtype=float)
+        r_corr = (
+            precomputed_real_corr.to_numpy(dtype=float)
+            if precomputed_real_corr is not None
+            else real_df[valid_num_cols].corr(method="pearson").to_numpy(dtype=float)
+        )
+        s_corr = (
+            precomputed_synth_corr.to_numpy(dtype=float)
+            if precomputed_synth_corr is not None
+            else synthetic_df[valid_num_cols].corr(method="pearson").to_numpy(dtype=float)
+        )
 
         # Evaluate strictly over finite off-diagonal pairs (never coerce NaN to 0.0)
         off_diag_mask = ~np.eye(p, dtype=bool)
@@ -1160,12 +1170,16 @@ def compute_categorical_fidelity(
     max_diff = float(max(abs_diffs.values())) if abs_diffs else 0.0
 
     if novel_categories:
+        preview = novel_categories[:25]
+        suffix = f" (+{len(novel_categories) - 25:,} more)" if len(novel_categories) > 25 else ""
         warnings.append(
-            f"Novel category/categories generated in synthetic data that were not present in reference: {novel_categories}"
+            f"Novel category/categories generated in synthetic data that were not present in reference: {preview}{suffix}"
         )
     if dropped_categories:
+        preview = dropped_categories[:25]
+        suffix = f" (+{len(dropped_categories) - 25:,} more)" if len(dropped_categories) > 25 else ""
         warnings.append(
-            f"Reference category/categories missing from synthetic data: {dropped_categories}"
+            f"Reference category/categories missing from synthetic data: {preview}{suffix}"
         )
 
     # Track literal 'unknown' prevalence explicitly
@@ -1173,11 +1187,23 @@ def compute_categorical_fidelity(
     unknown_real_prop = r_props.get(unknown_key) if unknown_key else None
     unknown_syn_prop = s_props.get(unknown_key) if unknown_key else None
 
+    _max_chart_cats = 50
+    if len(all_categories) > _max_chart_cats:
+        chart_cats = sorted(
+            all_categories,
+            key=lambda c: max(r_props.get(c, 0.0), s_props.get(c, 0.0)),
+            reverse=True,
+        )[:_max_chart_cats]
+    else:
+        chart_cats = all_categories
     cat_chart_data = {
-        "categories": all_categories,
-        "real_proportions": [round(r_props.get(c, 0.0), 4) for c in all_categories],
-        "synthetic_proportions": [round(s_props.get(c, 0.0), 4) for c in all_categories],
+        "categories": chart_cats,
+        "real_proportions": [round(r_props.get(c, 0.0), 4) for c in chart_cats],
+        "synthetic_proportions": [round(s_props.get(c, 0.0), 4) for c in chart_cats],
     }
+    if len(all_categories) > _max_chart_cats:
+        cat_chart_data["display_truncated"] = True
+        cat_chart_data["total_categories"] = len(all_categories)
 
     interp = generate_feature_interpretation(
         col=column_name,
@@ -1235,6 +1261,8 @@ def compute_association_fidelity(
     categorical_columns: Sequence[str],
     max_pairs: int = 50,
     max_categorical_cardinality: int = 30,
+    precomputed_real_pearson: Optional[pd.DataFrame] = None,
+    precomputed_synth_pearson: Optional[pd.DataFrame] = None,
 ) -> List[AssociationMetricResult]:
     """
     Compute pairwise association comparisons between columns.
@@ -1253,9 +1281,9 @@ def compute_association_fidelity(
 
     if len(num_cols) >= 2:
         try:
-            corr_p_real = real_df[num_cols].corr(method="pearson")
+            corr_p_real = precomputed_real_pearson if precomputed_real_pearson is not None else real_df[num_cols].corr(method="pearson")
             corr_s_real = real_df[num_cols].corr(method="spearman")
-            corr_p_syn = synthetic_df[num_cols].corr(method="pearson")
+            corr_p_syn = precomputed_synth_pearson if precomputed_synth_pearson is not None else synthetic_df[num_cols].corr(method="pearson")
             corr_s_syn = synthetic_df[num_cols].corr(method="spearman")
         except Exception:
             corr_p_real, corr_s_real = None, None
@@ -1567,8 +1595,8 @@ def evaluate_global_fidelity(
         )
         is_equalized = True
     else:
-        eval_real = real_df.copy()
-        eval_syn = synthetic_df.copy()
+        eval_real = real_df
+        eval_syn = synthetic_df
         n_comp = min(real_rows, syn_rows)
         is_equalized = False
 
@@ -1605,13 +1633,24 @@ def evaluate_global_fidelity(
             column_name=col,
         )
 
-    # 6. Association Fidelity
+    # 6. Association Fidelity (compute Pearson correlation matrices once and share with Frobenius error)
+    _pearson_real: Optional[pd.DataFrame] = None
+    _pearson_syn: Optional[pd.DataFrame] = None
+    if len(num_cols) >= 2:
+        try:
+            _pearson_real = eval_real[num_cols].corr(method="pearson")
+            _pearson_syn = eval_syn[num_cols].corr(method="pearson")
+        except Exception:
+            _pearson_real, _pearson_syn = None, None
+
     assoc_results = compute_association_fidelity(
         real_df=eval_real,
         synthetic_df=eval_syn,
         numeric_columns=num_cols,
         categorical_columns=cat_cols,
         max_pairs=max_association_pairs,
+        precomputed_real_pearson=_pearson_real,
+        precomputed_synth_pearson=_pearson_syn,
     )
 
     # 7. Sentinel Value Analyses
@@ -1652,6 +1691,8 @@ def evaluate_global_fidelity(
         real_df=eval_real,
         synthetic_df=eval_syn,
         numeric_columns=num_cols,
+        precomputed_real_corr=_pearson_real,
+        precomputed_synth_corr=_pearson_syn,
     )
 
     # Categorical association error (mean Cramér's V shift) so GFI detects categorical relationship collapse (D2)
@@ -1729,15 +1770,19 @@ def evaluate_global_fidelity(
         major_dropped = [c for c in m.dropped_categories if m.category_proportions_real.get(c, 0.0) >= 0.01]
         rare_dropped = [c for c in m.dropped_categories if m.category_proportions_real.get(c, 0.0) < 0.01]
         if (not math.isnan(m.total_variation_distance) and m.total_variation_distance >= 0.20) or major_dropped:
+            major_preview = sorted(major_dropped, key=lambda c: -m.category_proportions_real.get(c, 0.0))[:50]
             severe_cat_shifts.append({
                 "column": col,
                 "tvd": round(float(m.total_variation_distance), 4),
-                "dropped_categories": major_dropped,
+                "dropped_categories": major_preview,
+                "dropped_count": len(major_dropped),
             })
         if rare_dropped:
+            rare_preview = sorted(rare_dropped, key=lambda c: -m.category_proportions_real.get(c, 0.0))[:25]
             rare_category_omissions.append({
                 "column": col,
-                "rare_dropped_categories": rare_dropped,
+                "rare_dropped_categories": rare_preview,
+                "rare_dropped_count": len(rare_dropped),
                 "max_real_prop": round(float(max(m.category_proportions_real.get(c, 0.0) for c in rare_dropped)), 4),
             })
     severe_cat_shifts.sort(key=lambda x: -x["tvd"])
