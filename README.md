@@ -144,34 +144,82 @@ Evaluated against the canonical **Bank Marketing Dataset** (UCI Machine Learning
 pip install -r requirements.txt
 ```
 
-### Step 2: Run the Test Suite
+### Step 2: Run the Test Suite (Offline)
 ```powershell
-pytest -q -rs
+$env:PYTHONPATH = "src"
+pytest tests/ -q --ignore=tests/test_live_render.py -m "not live"
 ```
-*(Note: `test_regression_11_huggingface_discovery_endpoints` hits live Hugging Face Hub APIs and may fail on external 5xx/network outages. Use `-k "not huggingface_discovery"` for deterministic offline execution.)*
+*(Latest verified release-candidate run: **`517 passed, 0 failed, 19 warnings`**. Use `AVISHKAR_HISTORY_DIR` pointing to a temp directory for isolated runs.)*
 
 ### Step 3: Reproduce Controlled Experiments
 ```powershell
+$env:PYTHONPATH = "src"
 python src/authenticity_gap/run_controlled_experiments.py
 ```
 
 ### Step 4: Launch the Flask Dashboard Locally
 ```powershell
+$env:PYTHONPATH = "src"
 python -m authenticity_gap.web.app
 ```
-*(Served at `http://127.0.0.1:5000/`.)*
+*(Alternatively, run `python wsgi.py` or `gunicorn wsgi:app` which add `src/` automatically. Served at `http://127.0.0.1:5000/`.)*
 
 ---
 
-## 7. Production Deployment & Parallel Development
+## 7. Screenshots & Verified Real-Dataset Results
+
+### Verified Web Interface Screenshots
+| Local Reality Coverage (Module 2) | Downstream Utility (Module 4) |
+| :---: | :---: |
+| ![Module 2 Local Reality Coverage](docs/screenshots/m2_local_coverage.png) | ![Module 4 Predictive Utility](docs/screenshots/m4_predictive_utility.png) |
+
+| Subgroup Utility Evaluation (Module 4) | Audit History (Separated KPIs) |
+| :---: | :---: |
+| ![Module 4 Subgroup Utility](docs/screenshots/m4_subgroup_utility.png) | ![Audit History](docs/screenshots/audit_history.png) |
+
+### Additional Verified Real-Dataset Audits (Task 5, Chrome 159)
+| Dataset Pair | Shape | GFI (M1) | M2 Formal Defects / Equiv. / Unconfirmed | M4 Target & Positive Class | M4 TRTR → TSTR Macro F1 | M4 Subgroups (Non-Zero `Test n`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Adult Census** (`adult.csv` vs `adult_synthetic.csv`) | `32,561 × 15` | `99.3 / 100` | `58` (`3` overrep, `55` div) / `2,243` / `8` | `income` (`>50K`, explicit) | `0.7871 → 0.7933` (`+0.0062`) | `15 / 15` (`11` evaluated; `Married-civ-spouse & age ≤ 28` drop `+0.0944`) |
+| **Banking Additional Full** (`bank-additional-full.csv` vs synthetic) | `41,188 × 21` | *(see Task 6 matrix)* | `466` (`7` underrep, `37` overrep, `422` div) / `2,734` / `0` | `y` (`yes`, auto-default) | `0.7019 → 0.4702` (`−0.2317`) | `15 / 15` (`13` evaluated) |
+
+---
+
+## 8. Implemented Functionality vs. Future Work
+
+**Implemented in this release candidate:**
+- Upload, validation (14+ checks including duplicate headers, `?` sentinel detection/normalization, Excel banner rows, schema mismatch), and harmonization for CSV / XLS / XLSX pairs (subject to `15 MB` per-file / `24 MB` total caps).
+- Modules 1–4 web analytics (Global Fidelity, Local Reality Coverage with 50/50 discovery/confirmation split, Authenticity Gap Quantification, Downstream Predictive Utility for binary classification with explicit `positive_label` selector and `*_binned` subgroup resolution).
+- Audit History with separated formal inferential vs descriptive KPI pills, persistent local disk storage via `AVISHKAR_HISTORY_DIR`, PDF report download (`/api/reports/pdf`), and Module 2–3 JSON export (`/api/reports/download/local_gap_primary_report.json`).
+- Offline SDV Gaussian Copula generation module (`src/authenticity_gap/synthetic_generation.py`).
+
+**Not implemented (future work):**
+- In-browser SDV synthetic-data generation endpoint/UI (web app audits uploaded real + synthetic pairs only).
+- Multiclass classification and regression support in Module 4 (currently returns explicit `Ineligible` notice).
+- Markdown report web download route and unified M1–M4 combined JSON export.
+- Durable external object/database storage for free-tier cloud deployments.
+
+---
+
+## 9. Production Deployment & Parallel Development
 
 The active web application is **Flask** (`wsgi:app`), served in production via **Gunicorn** inside Docker (compatible with Render, Railway, Fly.io, Cloud Run, and Hugging Face Spaces Docker).
 
 ### Deployment Artifacts
 - `Dockerfile` & `.dockerignore` — Python 3.11-slim container running `gunicorn wsgi:app --workers 1 --threads 4 --timeout 180`
-- `render.yaml` — One-click Render Blueprint (`healthCheckPath: /api/health`, `AVISHKAR_MAX_UPLOAD_MB=50`)
+- `render.yaml` — One-click Render Blueprint (`healthCheckPath: /api/health`, `AVISHKAR_MAX_UPLOAD_MB=15`, `AVISHKAR_MAX_TOTAL_UPLOAD_MB=24`, `AVISHKAR_MAX_ESTIMATED_RAM_MB=180`, `AVISHKAR_MAX_LOADED_SESSIONS=1`)
 - `Procfile` — Native Python PaaS command (`web: gunicorn wsgi:app ...`)
 - `wsgi.py` — Production WSGI entrypoint with safe upload limits and JSON `413` error handling
+
+### Environment Variables
+| Variable | Default | Purpose |
+| :--- | :---: | :--- |
+| `AVISHKAR_ENV` | *(empty)* | Set to `production` to disable template auto-reload and enable static caching. |
+| `AVISHKAR_HISTORY_DIR` | `data/history` | Directory for persisted audit sessions (set before importing `authenticity_gap` for isolated runs/tests). |
+| `AVISHKAR_MAX_UPLOAD_MB` | `15` | Per-file upload size limit enforced by both frontend and backend. |
+| `AVISHKAR_MAX_TOTAL_UPLOAD_MB` | `24` | Combined payload cap across real + synthetic files. |
+| `AVISHKAR_MAX_ESTIMATED_RAM_MB` | `180` | Estimated DataFrame memory admission guard before ingestion. |
+| `AVISHKAR_MAX_LOADED_SESSIONS` | `1` (Render) | LRU cap on in-memory session DataFrames. |
 
 > **Persistence & Security Note:** Uploaded custom audits stored in `data/history/` are **ephemeral** on free container tiers unless backed by a persistent disk volume. Do **not** upload confidential or regulated personal data to a publicly accessible demo instance.
 
@@ -184,7 +232,7 @@ See [`docs/PARALLEL_DEVELOPMENT_AND_API_CONTRACT.md`](docs/PARALLEL_DEVELOPMENT_
 
 ---
 
-## 8. Explicit Non-Claims & Ethical Constraints
+## 10. Explicit Non-Claims & Ethical Constraints
 
 1. **GFI Is Not "% Authenticity":** Module 1's Global Fidelity Index (0–100) is a mean aggregate similarity index over evaluated columns and pairs. It excludes missingness shifts, domain-integrity violations, and localized subgroup absence, and must not be compared across unequal sample sizes.
 2. **No Causal Inferences:** Observed representation shifts and downstream utility gaps reflect empirical associations, not causal mechanisms.

@@ -43,6 +43,20 @@ export function escapeHtml(str) {
 document.addEventListener("DOMContentLoaded", () => {
   initNavigation();
   initProvenance();
+  // Sync upload limits dynamically from /api/health (single source of truth)
+  fetch("/api/health")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((cfg) => {
+      if (!cfg) return;
+      if (Number(cfg.max_upload_mb) > 0) State.maxUploadMb = Number(cfg.max_upload_mb);
+      if (Number(cfg.max_total_upload_mb) > 0) State.maxTotalUploadMb = Number(cfg.max_total_upload_mb);
+      if (State.maxUploadMb) {
+        document.querySelectorAll(".dropzone-formats-hint").forEach((el) => {
+          el.textContent = `Supports CSV, XLSX, XLS · Up to ${State.maxUploadMb} MB` + (State.maxTotalUploadMb ? ` (${State.maxTotalUploadMb} MB total)` : "");
+        });
+      }
+    })
+    .catch(() => {});
   initNewAuditWorkspace();
   initHistoryModule();
   initLocalGaps();
@@ -676,7 +690,7 @@ function showFileBox(boxId, nameId, file, sizeId = null) {
   }
   const timeEl = document.getElementById(isReal ? "fileRealTime" : "fileSynthTime");
   if (timeEl) {
-    timeEl.textContent = "Uploaded just now";
+    timeEl.textContent = "Selected · ready to check";
   }
 
   box.classList.remove("hidden");
@@ -708,9 +722,16 @@ async function handleInspectDatasets(isPathB = false) {
     return;
   }
 
-  const maxBytes = 25 * 1024 * 1024;
+  const maxPerFileMb = Number(State.maxUploadMb || 15);
+  const maxBytes = maxPerFileMb * 1024 * 1024;
   if (synthFile.size > maxBytes || (realFile && realFile.size > maxBytes)) {
-    if (errorEl) errorEl.textContent = "One or more files exceed the 25 MB size limit.";
+    if (errorEl) errorEl.textContent = `One or more files exceed the ${maxPerFileMb} MB per-file size limit.`;
+    return;
+  }
+  const maxTotalMb = Number(State.maxTotalUploadMb || 24);
+  const totalSelectedBytes = synthFile.size + (realFile ? realFile.size : 0);
+  if (totalSelectedBytes > maxTotalMb * 1024 * 1024) {
+    if (errorEl) errorEl.textContent = `Combined upload size (${(totalSelectedBytes / (1024 * 1024)).toFixed(1)} MB) exceeds the ${maxTotalMb} MB total limit.`;
     return;
   }
 
@@ -875,7 +896,10 @@ function updateCompatibilityBanner(schemaStatus, validationReport, schemaCompari
     : (State.uploadWorkspace.ingestResult?.schema_comparison || []);
 
   const totalCols = comparison.length;
-  const matchCols = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "match").length;
+  const matchCols = comparison.filter(c => {
+    const ns = (c.norm_status || c.status || "").toLowerCase();
+    return ns === "match" || ns === "numeric_compatible";
+  }).length;
   const typeMismatches = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "type_mismatch").length;
   const missingInSynth = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "missing_in_synth").length;
   const extraInSynth = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "extra_in_synth").length;
@@ -1055,11 +1079,22 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
   if (diagSynthCols) diagSynthCols.textContent = `${synthMissingCols} of ${synthCols} columns affected`;
 
   if (qualityBadge) {
-    if (realMissing === 0 && synthMissing === 0) {
+    const rSent = Number(realProf.suspected_sentinel_cells || 0);
+    const sSent = Number(synthProf.suspected_sentinel_cells || 0);
+    const case14 = (res.validation_report && Array.isArray(res.validation_report.findings))
+      ? res.validation_report.findings.find((f) => f && f.case_number === 14)
+      : null;
+    const totalSent = rSent + sSent || (case14 && case14.evidence ? (Number(case14.evidence.real_sentinel_total || 0) + Number(case14.evidence.synthetic_sentinel_total || 0)) : 0);
+    if (realMissing === 0 && synthMissing === 0 && totalSent === 0) {
       qualityBadge.textContent = "✓ High Data Completeness (100%)";
       qualityBadge.className = "val-quality-badge";
+    } else if (realMissing === 0 && synthMissing === 0 && totalSent > 0) {
+      qualityBadge.textContent = `⚠️ Possible Hidden Missing Values (${formatNum(totalSent)} cells)`;
+      qualityBadge.className = "val-quality-badge pill-action-review";
     } else {
-      qualityBadge.textContent = "⚠️ Missing Values Detected";
+      qualityBadge.textContent = totalSent > 0
+        ? `⚠️ Missing Values + Possible Sentinels (${formatNum(totalSent)})`
+        : "⚠️ Missing Values Detected";
       qualityBadge.className = "val-quality-badge pill-action-review";
     }
   }
@@ -1083,7 +1118,10 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
     : (State.uploadWorkspace.ingestResult?.schema_comparison || []);
 
   const totalCols = comparison.length;
-  const alignedCols = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "match").length;
+  const alignedCols = comparison.filter(c => {
+    const st = (c.norm_status || c.status || "").toLowerCase();
+    return st === "match" || st === "numeric_compatible";
+  }).length;
   const mismatchCols = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "type_mismatch").length;
   const unresolvedCols = comparison.filter(c => {
     const st = (c.norm_status || c.status || "").toLowerCase();
@@ -1125,6 +1163,9 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
       if (normStatus === "match") {
         rowStatusCategory = "aligned";
         statusBadge = `<span class="val-status-quiet"><span class="quiet-dot">●</span> Aligned</span>`;
+      } else if (normStatus === "numeric_compatible") {
+        rowStatusCategory = "aligned";
+        statusBadge = `<span class="val-status-quiet"><span class="quiet-dot">●</span> Compatible (int/float)</span>`;
       } else if (normStatus === "type_mismatch") {
         rowStatusCategory = "mismatch";
         statusBadge = `<span class="val-status-alert alert-warning">⚠️ Type Mismatch</span>`;
@@ -1136,18 +1177,23 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
         statusBadge = `<span class="val-status-alert alert-danger">❌ Missing in Synthetic</span>`;
       }
 
-      let mappingSelect = `<select class="form-select schema-map-select" data-real-col="${colName}" style="padding: 4px 8px; font-size: 0.8rem; border: 1px solid #cbd5e1; border-radius: 6px; background: #ffffff;">
-        <option value="${colName}">Auto: ${colName}</option>`;
+      const isMatchedPair = (normStatus === "match" || normStatus === "numeric_compatible" || normStatus === "type_mismatch");
+      let mappingSelect = `<select class="form-select schema-map-select" data-real-col="${escapeHtml(colName)}" style="padding: 4px 8px; font-size: 0.8rem; border: 1px solid #cbd5e1; border-radius: 6px; background: #ffffff;">`;
+      if (isMatchedPair) {
+        mappingSelect += `<option value="${escapeHtml(colName)}">Auto: ${escapeHtml(colName)}</option>`;
+      } else {
+        mappingSelect += `<option value="">— Unmapped —</option>`;
+      }
       synthCols.forEach((sc) => {
         if (sc !== colName) {
-          mappingSelect += `<option value="${sc}">Map from: ${sc}</option>`;
+          mappingSelect += `<option value="${escapeHtml(sc)}">Map from: ${escapeHtml(sc)}</option>`;
         }
       });
       mappingSelect += `</select>`;
 
       let actionCell = `<div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">${mappingSelect}`;
       if (normStatus === "type_mismatch" && realType !== "—" && synthType !== "—") {
-        actionCell += `<button type="button" class="btn btn-outline btn-xs btn-convert-type" data-col="${colName}" data-target-type="${realType}" data-session="${res.session_id || State.activeSessionId}" style="padding: 3px 8px; font-size: 0.76rem; border-radius: 6px;" title="Safely convert synthetic column data type to match reference">Convert to ${realType}</button>`;
+        actionCell += `<button type="button" class="btn btn-outline btn-xs btn-convert-type" data-col="${escapeHtml(colName)}" data-target-type="${escapeHtml(realType)}" data-session="${escapeHtml(res.session_id || State.activeSessionId)}" style="padding: 3px 8px; font-size: 0.76rem; border-radius: 6px;" title="Safely convert synthetic column data type to match reference">Convert to ${escapeHtml(realType)}</button>`;
       }
       actionCell += `</div>`;
 
@@ -1155,9 +1201,9 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
       tr.dataset.column = colName.toLowerCase();
       tr.dataset.status = rowStatusCategory;
       tr.innerHTML = `
-        <td style="font-weight: 600; color: #0f172a;">${colName}</td>
-        <td><span class="val-type-chip">${realType}</span></td>
-        <td><span class="val-type-chip">${synthType}</span></td>
+        <td style="font-weight: 600; color: #0f172a;">${escapeHtml(colName)}</td>
+        <td><span class="val-type-chip">${escapeHtml(realType)}</span></td>
+        <td><span class="val-type-chip">${escapeHtml(synthType)}</span></td>
         <td>${statusBadge}</td>
         <td>${actionCell}</td>
       `;
@@ -1284,13 +1330,29 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
   renderDataPreviewTable("previewRealHead", "previewRealBody", res.real_preview);
   renderDataPreviewTable("previewSynthHead", "previewSynthBody", res.synth_preview);
 
-  // Populate Downstream Target Column Selector for Screen 4
+  // Populate Downstream Target Column Selector for Screen 4 strictly from aligned columns
   const targetSelect = document.getElementById("cfgTargetColumn");
+  const posWrap = document.getElementById("cfgPositiveLabelWrap");
+  const posSelect = document.getElementById("cfgPositiveLabel");
+  const posHint = document.getElementById("cfgPositiveLabelHint");
   if (targetSelect) {
-    targetSelect.innerHTML = `<option value="">-- None / Skip Downstream Utility --</option>`;
-    Object.keys(realProf.inferred_types || {}).forEach((col) => {
-      targetSelect.innerHTML += `<option value="${col}">${col}</option>`;
+    targetSelect.innerHTML = `<option value="">-- Skip predictive model comparison --</option>`;
+    const alignedCols = (res.validation_report && res.validation_report.harmonization_summary && Array.isArray(res.validation_report.harmonization_summary.aligned_features))
+      ? res.validation_report.harmonization_summary.aligned_features
+      : Object.keys(realProf.inferred_types || {});
+    alignedCols.forEach((col) => {
+      const opt = document.createElement("option");
+      opt.value = col;
+      opt.textContent = col;
+      targetSelect.appendChild(opt);
     });
+    if (posWrap) posWrap.style.display = "none";
+    if (posSelect) posSelect.innerHTML = `<option value="">-- Select positive class --</option>`;
+    targetSelect.dataset.sessionId = res.session_id || "";
+    targetSelect.onchange = () => {
+      const sid = targetSelect.dataset.sessionId || (State.uploadWorkspace && State.uploadWorkspace.currentIngestResult && State.uploadWorkspace.currentIngestResult.session_id) || "";
+      populatePositiveLabelSelect(sid, targetSelect.value, posWrap, posSelect, null, posHint);
+    };
   }
 
   // Render Step 2 Validation Report
@@ -1437,11 +1499,25 @@ function renderValidationReport(report, sessionId) {
     if (btnProceed) {
       btnProceed.disabled = false;
       btnProceed.style.opacity = "1";
-      btnProceed.title = "Execute check analysis across all analytical modules";
+      btnProceed.title = "Proceed to configure target column and audit parameters";
       if (!btnProceed.dataset.hasRunAuditListener) {
         btnProceed.dataset.hasRunAuditListener = "true";
         btnProceed.addEventListener("click", () => {
-          handleRunAudit();
+          // Refresh aligned target options from latest validation report before opening Step 4
+          const latestVr = State.uploadWorkspace.currentValidationReport;
+          const targetSelect = document.getElementById("cfgTargetColumn");
+          if (targetSelect && latestVr && latestVr.harmonization_summary && Array.isArray(latestVr.harmonization_summary.aligned_features)) {
+            const prevVal = targetSelect.value;
+            targetSelect.innerHTML = `<option value="">-- Skip predictive model comparison --</option>`;
+            latestVr.harmonization_summary.aligned_features.forEach((col) => {
+              const opt = document.createElement("option");
+              opt.value = col;
+              opt.textContent = col;
+              if (col === prevVal) opt.selected = true;
+              targetSelect.appendChild(opt);
+            });
+          }
+          goToWorkflowScreen(4);
         });
       }
     }
@@ -1473,10 +1549,10 @@ function renderValidationReport(report, sessionId) {
   }
 
   function renderFindingItem(f, categoryType) {
-    const plainTitle = f.plain_title || CASE_TITLES[f.case_number] || f.case_title || "Validation finding";
-    const whatObserved = f.what_observed || f.explanation || "Inspection completed.";
-    const whyMatters = f.why_it_matters || "Affects downstream comparison fidelity.";
-    const nextStep = f.recommended_action || f.action_reason || "No user intervention required.";
+    const plainTitle = escapeHtml(f.plain_title || CASE_TITLES[f.case_number] || f.case_title || "Validation finding");
+    const whatObserved = escapeHtml(f.what_observed || f.explanation || "Inspection completed.");
+    const whyMatters = escapeHtml(f.why_it_matters || "Affects downstream comparison fidelity.");
+    const nextStep = escapeHtml(f.recommended_action || f.action_reason || "No user intervention required.");
 
     let pillClass = "pill-action-ok";
     let pillText = "Passed";
@@ -1495,14 +1571,19 @@ function renderValidationReport(report, sessionId) {
       f.available_actions.forEach(act => {
         if (act === "exclude_column" && f.affected_columns) {
           f.affected_columns.forEach(col => {
-            actionsHtml += `<button class="btn btn-outline btn-sm btn-resolve-exclude" data-col="${col}" data-session="${sessionId}" type="button">Exclude column: ${col}</button>`;
+            actionsHtml += `<button class="btn btn-outline btn-sm btn-resolve-exclude" data-col="${escapeHtml(col)}" data-session="${escapeHtml(sessionId)}" type="button">Exclude column: ${escapeHtml(col)}</button>`;
           });
         } else if (act === "confirm_semantic_mapping" || act === "review_mapping") {
           actionsHtml += `<button class="btn btn-outline btn-sm" onclick="document.getElementById('sectionQ4Harmonization')?.scrollIntoView({behavior: 'smooth'})" type="button">Review column mapping</button>`;
         } else if (act === "convert_type" && f.affected_columns) {
           f.affected_columns.forEach(col => {
-            actionsHtml += `<button class="btn btn-outline btn-sm" onclick="document.getElementById('sectionQ4Harmonization')?.scrollIntoView({behavior: 'smooth'})" type="button">Convert data type for: ${col}</button>`;
+            actionsHtml += `<button class="btn btn-outline btn-sm" onclick="document.getElementById('sectionQ4Harmonization')?.scrollIntoView({behavior: 'smooth'})" type="button">Convert data type for: ${escapeHtml(col)}</button>`;
           });
+        } else if (act === "normalize_sentinels" && f.evidence && Array.isArray(f.evidence.detected_tokens) && f.evidence.detected_tokens.length > 0) {
+          const toks = f.evidence.detected_tokens;
+          actionsHtml += `<button class="btn btn-outline btn-sm btn-resolve-sentinels" data-tokens="${escapeHtml(JSON.stringify(toks))}" data-session="${escapeHtml(sessionId)}" type="button">Normalize sentinels (${escapeHtml(toks.join(", "))})</button>`;
+        } else if (act === "promote_header_row" && f.evidence && f.evidence.role) {
+          actionsHtml += `<button class="btn btn-outline btn-sm btn-resolve-header-row" data-role="${escapeHtml(f.evidence.role)}" data-session="${escapeHtml(sessionId)}" type="button">Use row 1 as header (${escapeHtml(f.evidence.role)})</button>`;
         } else if (act === "replace_dataset") {
           actionsHtml += `<button class="btn btn-outline btn-sm" onclick="goToWorkflowScreen(2)" type="button">Upload replacement dataset</button>`;
         }
@@ -1516,13 +1597,13 @@ function renderValidationReport(report, sessionId) {
       techDetailsHtml = `
         <details style="margin-top: 6px; font-size: 0.78rem; color: #64748b;">
           <summary style="cursor: pointer; font-weight: 500; color: #475569;">View technical evidence</summary>
-          <pre class="issue-evidence" style="overflow-x: auto; max-height: 120px; margin-top: 4px; font-size: 0.74rem;">${JSON.stringify(f.evidence, null, 2)}</pre>
+          <pre class="issue-evidence" style="overflow-x: auto; max-height: 120px; margin-top: 4px; font-size: 0.74rem;">${escapeHtml(JSON.stringify(f.evidence, null, 2))}</pre>
         </details>
       `;
     }
 
     return `
-      <div class="step2-issue-card" id="${f.id || ''}">
+      <div class="step2-issue-card" id="${escapeHtml(f.id || '')}">
         <div class="step2-issue-header">
           <div class="step2-issue-title">${plainTitle}</div>
           <span class="step2-issue-status-pill ${pillClass}">${pillText}</span>
@@ -1642,6 +1723,67 @@ function renderValidationReport(report, sessionId) {
         }
       });
     });
+
+    issuesCenter.querySelectorAll(".btn-resolve-sentinels").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const sessId = btn.getAttribute("data-session");
+        let tokens = [];
+        try { tokens = JSON.parse(btn.getAttribute("data-tokens") || "[]"); } catch (_) {}
+        btn.disabled = true;
+        btn.textContent = "Normalizing...";
+        try {
+          const r = await fetch("/api/validation/resolve/sentinels", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ session_id: sessId, tokens }),
+          });
+          const data = await r.json();
+          if (!r.ok) throw new Error(data.message || `HTTP ${r.status}`);
+          if (data.validation_report) {
+            if (data.schema_comparison && data.real_profile && data.synth_profile) {
+              State.uploadWorkspace.ingestResult = Object.assign({}, State.uploadWorkspace.ingestResult || {}, data);
+              renderInspectionResults(State.uploadWorkspace.ingestResult, data.real_profile, data.synth_profile);
+            } else {
+              renderValidationReport(data.validation_report, sessId);
+            }
+          }
+        } catch (err) {
+          alert(`Failed to normalize sentinels: ${err.message}`);
+          btn.disabled = false;
+          btn.textContent = `Normalize sentinels`;
+        }
+      });
+    });
+
+    issuesCenter.querySelectorAll(".btn-resolve-header-row").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const sessId = btn.getAttribute("data-session");
+        const role = btn.getAttribute("data-role") || "real";
+        btn.disabled = true;
+        btn.textContent = "Promoting row 1...";
+        try {
+          const r = await fetch("/api/validation/resolve/header-row", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ session_id: sessId, role, header_row: 1 }),
+          });
+          const data = await r.json();
+          if (!r.ok) throw new Error(data.message || `HTTP ${r.status}`);
+          if (data.validation_report) {
+            if (data.schema_comparison && data.real_profile && data.synth_profile) {
+              State.uploadWorkspace.ingestResult = Object.assign({}, State.uploadWorkspace.ingestResult || {}, data);
+              renderInspectionResults(State.uploadWorkspace.ingestResult, data.real_profile, data.synth_profile);
+            } else {
+              renderValidationReport(data.validation_report, sessId);
+            }
+          }
+        } catch (err) {
+          alert(`Failed to promote header row: ${err.message}`);
+          btn.disabled = false;
+          btn.textContent = `Use row 1 as header`;
+        }
+      });
+    });
   }
 
   // 5. Question 6: Pre-Proceed Checklist
@@ -1667,7 +1809,7 @@ function renderValidationReport(report, sessionId) {
         <div style="font-size: 0.82rem; line-height: 1.45; color: #92400e;">
           <strong>${warningsCount} advisory item(s) to note:</strong>
           <ul style="margin: 4px 0 0 0; padding-left: 18px;">
-            ${findings.filter(f => f.severity === "warning" || f.action_state === "Please review").map(f => `<li>${f.plain_title || f.case_title}</li>`).join("")}
+            ${findings.filter(f => f.severity === "warning" || f.action_state === "Please review").map(f => `<li>${escapeHtml(f.plain_title || f.case_title)}</li>`).join("")}
           </ul>
         </div>
       `;
@@ -1686,7 +1828,7 @@ function renderValidationReport(report, sessionId) {
         <div style="font-size: 0.82rem; line-height: 1.45; color: #dc2626;">
           <strong>${blockersCount} blocking issue(s) must be resolved:</strong>
           <ul style="margin: 4px 0 0 0; padding-left: 18px;">
-            ${findings.filter(f => f.severity === "hard_blocker" || f.action_state === "Action required").map(f => `<li>${f.plain_title || f.case_title}</li>`).join("")}
+            ${findings.filter(f => f.severity === "hard_blocker" || f.action_state === "Action required").map(f => `<li>${escapeHtml(f.plain_title || f.case_title)}</li>`).join("")}
           </ul>
         </div>
       `;
@@ -1727,7 +1869,7 @@ function renderValidationReport(report, sessionId) {
         <span><strong>Synthetic Fraction:</strong> ${synthPct}%</span>
       </div>
       <div style="font-size: 0.78rem; color: var(--text-muted);">
-        <strong>Features Compared (${scopeCols.length}):</strong> ${scopeCols.join(", ")}
+        <strong>Features Compared (${scopeCols.length}):</strong> ${scopeCols.map(c => escapeHtml(c)).join(", ")}
       </div>
     `;
   }
@@ -1776,9 +1918,9 @@ function renderDataPreviewTable(theadId, tbodyId, rows) {
   if (!thead || !tbody || !rows || rows.length === 0) return;
 
   const cols = Object.keys(rows[0]);
-  thead.innerHTML = `<tr>${cols.map((c) => `<th>${c}</th>`).join("")}</tr>`;
+  thead.innerHTML = `<tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr>`;
   tbody.innerHTML = rows.map((r) => `
-    <tr>${cols.map((c) => `<td>${r[c] !== null && r[c] !== undefined ? r[c] : "<em>null</em>"}</td>`).join("")}</tr>
+    <tr>${cols.map((c) => `<td>${r[c] !== null && r[c] !== undefined ? escapeHtml(String(r[c])) : "<em>null</em>"}</td>`).join("")}</tr>
   `).join("");
 }
 
@@ -1845,7 +1987,7 @@ async function triggerHfSearch() {
     if (candidates.length === 0) {
       grid.innerHTML = `
         <div style="grid-column: 1 / -1; padding: 24px; text-align: center; color: var(--text-muted); background: var(--surface-subtle); border-radius: var(--radius-md);">
-          No verified tabular datasets found on Hugging Face Hub for "${query || domain}". Try searching for specific domain keywords like "credit", "bank", or "patient".
+          No verified tabular datasets found on Hugging Face Hub for "${escapeHtml(query || domain)}". Try searching for specific domain keywords like "credit", "bank", or "patient".
         </div>
       `;
       return;
@@ -1853,33 +1995,33 @@ async function triggerHfSearch() {
 
     grid.innerHTML = candidates.map((item) => {
       const formatsBadge = item.formats && item.formats.length > 0
-        ? `<span class="hf-badge hf-badge-format">${item.formats.join(", ").toUpperCase()}</span>`
+        ? `<span class="hf-badge hf-badge-format">${escapeHtml(item.formats.join(", ").toUpperCase())}</span>`
         : `<span class="hf-badge">Tabular</span>`;
 
       const licenseBadge = item.license && item.license !== "unspecified"
-        ? `<span class="hf-badge hf-badge-license">${item.license}</span>`
+        ? `<span class="hf-badge hf-badge-license">${escapeHtml(item.license)}</span>`
         : `<span class="hf-badge">License: Unspecified</span>`;
 
-      const descSnippet = item.description || "Verified public repository from Hugging Face Hub dataset index.";
+      const descSnippet = escapeHtml(item.description || "Verified public repository from Hugging Face Hub dataset index.");
 
       return `
-        <div class="hf-candidate-card" data-repo-id="${item.id}">
+        <div class="hf-candidate-card" data-repo-id="${escapeHtml(item.id)}">
           <div>
             <div class="hf-candidate-header">
               <div>
-                <div class="hf-candidate-title">${item.id}</div>
-                <div class="hf-candidate-author">Author / Org: ${item.author || "Community"}</div>
+                <div class="hf-candidate-title">${escapeHtml(item.id)}</div>
+                <div class="hf-candidate-author">Author / Org: ${escapeHtml(item.author || "Community")}</div>
               </div>
             </div>
             <p class="hf-candidate-desc">${descSnippet}</p>
             <div class="hf-candidate-badges">
               ${licenseBadge}
               ${formatsBadge}
-              <span class="hf-badge">📥 ${item.downloads ? item.downloads.toLocaleString() : 0}</span>
-              <span class="hf-badge">❤️ ${item.likes || 0}</span>
+              <span class="hf-badge">📥 ${item.downloads ? Number(item.downloads).toLocaleString() : 0}</span>
+              <span class="hf-badge">❤️ ${Number(item.likes || 0)}</span>
             </div>
           </div>
-          <button class="btn btn-outline btn-sm btn-inspect-hf" data-repo-id="${item.id}" style="width: 100%; justify-content: center; margin-top: 10px;">
+          <button class="btn btn-outline btn-sm btn-inspect-hf" data-repo-id="${escapeHtml(item.id)}" style="width: 100%; justify-content: center; margin-top: 10px;">
             <span>🔍</span> <span>Inspect Repository Files</span>
           </button>
         </div>
@@ -1920,7 +2062,7 @@ async function inspectHfRepo(repoId) {
   try {
     const res = await API.inspectPublicDataset(repoId);
     const insp = res.inspection || {};
-    const files = insp.candidate_files || [];
+    const files = insp.candidate_files || insp.tabular_files || [];
 
     if (files.length === 0) {
       if (statusEl) statusEl.textContent = "No tabular data files found in this repository.";
@@ -1936,14 +2078,15 @@ async function inspectHfRepo(repoId) {
       filesList.innerHTML = files.map((f) => {
         const sizeMb = f.size_bytes ? (f.size_bytes / (1024 * 1024)).toFixed(2) : "Unknown";
         const isSupported = [".csv", ".xlsx", ".xls"].some((ext) => f.path.toLowerCase().endsWith(ext));
-        const isOverLimit = f.size_bytes && f.size_bytes > 25 * 1024 * 1024;
+        const maxPerFileMb = Number(State.maxUploadMb || 15);
+        const isOverLimit = f.size_bytes && f.size_bytes > maxPerFileMb * 1024 * 1024;
 
         let actionButton = "";
         if (isOverLimit) {
-          actionButton = `<span style="font-size: 0.75rem; color: #dc2626; font-weight: 600;">Exceeds 25 MB limit</span>`;
+          actionButton = `<span style="font-size: 0.75rem; color: #dc2626; font-weight: 600;">Exceeds ${maxPerFileMb} MB limit</span>`;
         } else if (isSupported) {
           actionButton = `
-            <button class="btn btn-primary btn-sm btn-retrieve-hf" data-repo-id="${repoId}" data-file-path="${f.path}" style="font-size: 0.78rem; padding: 4px 12px;">
+            <button class="btn btn-primary btn-sm btn-retrieve-hf" data-repo-id="${escapeHtml(repoId)}" data-file-path="${escapeHtml(f.path)}" style="font-size: 0.78rem; padding: 4px 12px;">
               Select & Retrieve
             </button>
           `;
@@ -1954,8 +2097,8 @@ async function inspectHfRepo(repoId) {
         return `
           <div style="display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; background: #ffffff; border: 1px solid var(--border-light); border-radius: var(--radius-sm);">
             <div>
-              <div style="font-weight: 600; font-size: 0.84rem; color: var(--text-main); font-family: var(--font-mono);">${f.path}</div>
-              <div style="font-size: 0.75rem; color: var(--text-subtle);">Size: ${sizeMb} MB | Extension: ${f.extension}</div>
+              <div style="font-weight: 600; font-size: 0.84rem; color: var(--text-main); font-family: var(--font-mono);">${escapeHtml(f.path)}</div>
+              <div style="font-size: 0.75rem; color: var(--text-subtle);">Size: ${sizeMb} MB | Extension: ${escapeHtml(f.extension)}</div>
             </div>
             <div>${actionButton}</div>
           </div>
@@ -1984,7 +2127,7 @@ async function retrieveHfDataset(repoId, filePath) {
   const subtextEl = document.getElementById("hfSelectedSubtext");
   const inspectBox = document.getElementById("hfInspectContainer");
 
-  if (statusEl) statusEl.innerHTML = `<span class="spinner"></span> Safely downloading ${filePath} from Hugging Face Hub (streaming with 25 MB guard)...`;
+  if (statusEl) statusEl.innerHTML = `<span class="spinner"></span> Safely downloading ${escapeHtml(filePath)} from Hugging Face Hub (streaming with size guard)...`;
 
   try {
     const res = await API.retrievePublicDataset(repoId, filePath);
@@ -2053,6 +2196,52 @@ function initAuditExecution() {
   }
 }
 
+async function populatePositiveLabelSelect(sessionId, column, wrapEl, selectEl, preferredLabel = null, hintEl = null) {
+  if (!wrapEl || !selectEl) return;
+  selectEl.innerHTML = `<option value="">-- Select positive class --</option>`;
+  wrapEl.dataset.needsExplicit = "false";
+  if (!sessionId || !column) {
+    wrapEl.style.display = "none";
+    return;
+  }
+  const reqKey = `${sessionId}::${column}`;
+  wrapEl.dataset.reqKey = reqKey;
+  try {
+    const resp = await fetch(`/api/downstream-utility/target-info?session_id=${encodeURIComponent(sessionId)}&column=${encodeURIComponent(column)}`);
+    if (!resp.ok) {
+      wrapEl.style.display = "none";
+      return;
+    }
+    const info = await resp.json();
+    if (wrapEl.dataset.reqKey !== reqKey) return;
+    const classes = Array.isArray(info.classes) ? info.classes : [];
+    if (!info.is_binary || classes.length < 2) {
+      wrapEl.style.display = "none";
+      if (hintEl && info.reason) hintEl.textContent = info.reason;
+      return;
+    }
+    const chosen = (preferredLabel !== null && preferredLabel !== undefined && preferredLabel !== "" && classes.includes(String(preferredLabel)))
+      ? String(preferredLabel)
+      : (info.default_positive_label !== null && info.default_positive_label !== undefined ? String(info.default_positive_label) : "");
+    classes.forEach((cls) => {
+      const opt = document.createElement("option");
+      opt.value = cls;
+      opt.textContent = cls;
+      if (chosen !== "" && cls === chosen) opt.selected = true;
+      selectEl.appendChild(opt);
+    });
+    wrapEl.dataset.needsExplicit = (info.needs_explicit_positive_label && !chosen) ? "true" : "false";
+    wrapEl.style.display = (wrapEl.id === "mod4PositiveLabelWrap") ? "inline-flex" : "block";
+    if (hintEl) {
+      hintEl.textContent = info.needs_explicit_positive_label
+        ? `Ambiguous binary labels (${classes.join(", ")}). Please explicitly choose the positive class.`
+        : `Default positive class '${info.default_positive_label}' selected (you can change it if needed).`;
+    }
+  } catch (_) {
+    wrapEl.style.display = "none";
+  }
+}
+
 async function handleRunAudit() {
   if (State.isAuditRunning) return;
   State.isAuditRunning = true;
@@ -2095,6 +2284,13 @@ async function handleRunAudit() {
   const minSupp = parseInt(document.getElementById("cfgMinSupport")?.value || "10");
   const delta = parseFloat(document.getElementById("cfgDelta")?.value || "0.015");
   const targetCol = document.getElementById("cfgTargetColumn")?.value || null;
+  const posLabelEl = document.getElementById("cfgPositiveLabel");
+  const posLabelWrapEl = document.getElementById("cfgPositiveLabelWrap");
+  const positiveLabel = (targetCol && posLabelEl && posLabelEl.value !== "") ? posLabelEl.value : null;
+  if (targetCol && posLabelWrapEl && posLabelWrapEl.dataset.needsExplicit === "true" && !positiveLabel) {
+    alert(`Please select a positive class for binary target '${targetCol}' before running the audit.`);
+    return;
+  }
 
   if (btnRun) {
     btnRun.disabled = true;
@@ -2147,7 +2343,8 @@ async function handleRunAudit() {
       max_dimension: maxDim,
       min_support: minSupp,
       equivalence_delta: delta,
-      target_column: targetCol
+      target_column: targetCol,
+      positive_label: positiveLabel
     });
 
     clearInterval(progressInterval);
@@ -2202,7 +2399,7 @@ async function handleRunAudit() {
     }
     if (btnValProceed) {
       btnValProceed.disabled = false;
-      btnValProceed.innerHTML = `Run Check Analysis &rarr;`;
+      btnValProceed.innerHTML = `Continue to Configure Audit &rarr;`;
     }
   }
 }
@@ -2321,57 +2518,84 @@ async function loadHistoryDirectory() {
 
     listEl.innerHTML = State.sessions.map((audit) => {
       const isBenchmark = audit.type === "benchmark";
-      const statusBadge = isBenchmark
-        ? `<span class="session-badge-ref">Precomputed Benchmark</span>`
-        : `<span class="session-badge-custom">Completed Audit</span>`;
+      const lc = String(audit.lifecycle_state || audit.status || "").toUpperCase();
+      let statusBadge = "";
+      if (isBenchmark) {
+        statusBadge = `<span class="session-badge-ref">Precomputed Benchmark</span>`;
+      } else if (lc === "COMPLETED") {
+        statusBadge = `<span class="session-badge-custom">Completed</span>`;
+      } else if (lc === "VALIDATED") {
+        statusBadge = `<span class="session-badge-custom" style="background:#fef3c7;color:#92400e;">Validated (Not Run)</span>`;
+      } else if (lc === "RUNNING") {
+        statusBadge = `<span class="session-badge-custom" style="background:#dbeafe;color:#1e40af;">Running</span>`;
+      } else if (lc === "FAILED") {
+        statusBadge = `<span class="session-badge-custom" style="background:#fee2e2;color:#991b1b;">Failed</span>`;
+      } else {
+        statusBadge = `<span class="session-badge-custom">${escapeHtml(lc || "Pending")}</span>`;
+      }
 
-      const domainBadge = `<span class="chip" style="background: var(--surface-subtle); color: var(--text-main);">Domain: ${audit.domain || "General"}</span>`;
+      const domainBadge = `<span class="chip" style="background: var(--surface-subtle); color: var(--text-main);">Domain: ${escapeHtml(audit.domain || "General")}</span>`;
       const dateText = audit.created_at ? new Date(audit.created_at).toLocaleString() : "Reference Benchmark";
 
       let sourceText = "";
       if (audit.source_info && audit.source_info.source) {
-        sourceText = `Source: ${audit.source_info.source} (${audit.source_info.repo_id || ""})`;
+        const repoSuffix = audit.source_info.repo_id ? ` (${audit.source_info.repo_id})` : "";
+        sourceText = `Source: ${audit.source_info.source}${repoSuffix}`;
       } else if (audit.real_filename || audit.synth_filename) {
         sourceText = `Files: ${audit.real_filename || "ref"} vs ${audit.synth_filename || "synth"}`;
       } else {
-        sourceText = "Bank Marketing Real vs SDV Gaussian Copula Synthetic";
+        sourceText = "Uploaded Dataset Pair";
       }
 
-      const kpis = audit.kpis || {};
-      const totalCandidates = kpis.total_candidates ? kpis.total_candidates.toLocaleString() : (isBenchmark ? "2,267" : "—");
-      const missingCount = kpis.missing_count !== undefined ? kpis.missing_count : (isBenchmark ? "11" : "—");
-      const underCount = kpis.underrepresented_count !== undefined ? kpis.underrepresented_count : (isBenchmark ? "4" : "—");
-      const equivCount = kpis.equivalence_count !== undefined ? kpis.equivalence_count : (isBenchmark ? "89" : "—");
+      const kpis = audit.kpis || null;
+      const _kNum = (v) => (v !== undefined && v !== null ? Number(v).toLocaleString() : "—");
+      const totalVal = kpis ? (kpis.total_candidates ?? kpis.total) : undefined;
+      const missingVal = kpis ? (kpis.missing_count ?? kpis.missing) : undefined;
+      const underVal = kpis ? (kpis.underrepresented_count ?? kpis.underrepresented) : undefined;
+      const overVal = kpis ? kpis.overrepresented_count : undefined;
+      const divVal = kpis ? kpis.divergence_count : undefined;
+      const equivVal = kpis ? (kpis.equivalence_count ?? kpis.equivalent) : undefined;
+      const unconfVal = kpis ? (kpis.descriptive_unconfirmed_count ?? kpis.descriptive_gap_unconfirmed) : undefined;
+      const totalCandidates = _kNum(totalVal);
+      const missingCount = _kNum(missingVal);
+      const underCount = _kNum(underVal);
+      const overCount = _kNum(overVal);
+      const divCount = _kNum(divVal);
+      const equivCount = _kNum(equivVal);
+      const unconfCount = _kNum(unconfVal);
 
       return `
         <div class="history-item">
           <div class="history-item-header">
             <div>
               <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-                <span class="history-item-title">${audit.name}</span>
+                <span class="history-item-title">${escapeHtml(audit.name)}</span>
                 ${statusBadge}
                 ${domainBadge}
               </div>
               <div class="history-item-details" style="margin-top: 6px;">
-                <span>🕒 ${dateText}</span>
-                <span>📊 ${sourceText}</span>
+                <span>🕒 ${escapeHtml(dateText)}</span>
+                <span>📊 ${escapeHtml(sourceText)}</span>
               </div>
             </div>
             <div class="history-item-actions">
               <a href="/api/reports/download/local_gap_primary_report.json?session_id=${encodeURIComponent(audit.id)}" class="btn btn-outline btn-sm" download>
                 <span>📥</span> <span>Report (JSON)</span>
               </a>
-              <button class="btn btn-primary btn-sm btn-open-audit" data-id="${audit.id}">
+              <button class="btn btn-primary btn-sm btn-open-audit" data-id="${escapeHtml(audit.id)}">
                 <span>🔬</span> <span>View Results</span>
               </button>
             </div>
           </div>
 
-          <div class="history-kpis-bar">
-            <div class="history-kpi-pill">Subgroups Evaluated: <strong>${totalCandidates}</strong></div>
-            <div class="history-kpi-pill" style="color: var(--status-missing-text);">Missing: <strong>${missingCount}</strong></div>
-            <div class="history-kpi-pill" style="color: var(--status-under-text);">Severe Depletion: <strong>${underCount}</strong></div>
-            <div class="history-kpi-pill" style="color: var(--status-equivalence-text);">Proven Equivalent: <strong>${equivCount}</strong></div>
+          <div class="history-kpis-bar" style="flex-wrap: wrap;">
+            <div class="history-kpi-pill">Evaluated: <strong>${totalCandidates}</strong></div>
+            <div class="history-kpi-pill" style="color: var(--status-missing-text);" title="Confirmed missing under FDR control">Missing: <strong>${missingCount}</strong></div>
+            <div class="history-kpi-pill" style="color: var(--status-under-text);" title="Confirmed underrepresented under FDR control">Underrepresented: <strong>${underCount}</strong></div>
+            <div class="history-kpi-pill" style="color: #9a3412;" title="Confirmed overrepresented under FDR control">Overrepresented: <strong>${overCount}</strong></div>
+            <div class="history-kpi-pill" style="color: #92400e;" title="Confirmed two-sided prevalence divergence under FDR control">Divergent: <strong>${divCount}</strong></div>
+            <div class="history-kpi-pill" style="color: var(--status-equivalence-text);" title="Confirmed equivalent within TOST bounds">Equivalent: <strong>${equivCount}</strong></div>
+            <div class="history-kpi-pill" style="background: #fefce8; color: #713f12; border-color: #fde68a;" title="Descriptive gaps lacking formal inferential confirmation (separate from confirmed defects)">Unconfirmed: <strong>${unconfCount}</strong></div>
           </div>
         </div>
       `;
@@ -2385,7 +2609,7 @@ async function loadHistoryDirectory() {
       });
     });
   } catch (err) {
-    listEl.innerHTML = `<div style="color: #dc2626; padding: 24px;">Failed to load audit history: ${err.message}</div>`;
+    listEl.innerHTML = `<div style="color: #dc2626; padding: 24px;">Failed to load audit history: ${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -2605,7 +2829,7 @@ async function loadLocalGapsData() {
     if (prevBtn) prevBtn.disabled = res.page <= 1;
     if (nextBtn) nextBtn.disabled = res.page >= res.total_pages;
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: #dc2626; padding: 24px;">Failed to load local gaps: ${err.message}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: #dc2626; padding: 24px;">Failed to load local gaps: ${escapeHtml(err.message)}</td></tr>`;
   }
 }
 
@@ -2634,12 +2858,12 @@ async function openSubgroupDrawer(item) {
       <div style="display: flex; flex-direction: column; gap: 16px;">
         <div>
           <div style="font-size: 0.78rem; font-weight: 700; color: var(--text-subtle); text-transform: uppercase;">Conjunction:</div>
-          <div style="font-size: 1.15rem; font-weight: 700; color: var(--text-main); margin-top: 4px;"><code>${detail.description}</code></div>
+          <div style="font-size: 1.15rem; font-weight: 700; color: var(--text-main); margin-top: 4px;"><code>${escapeHtml(detail.description)}</code></div>
         </div>
 
         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-          <span class="chip">Dimension: ${detail.dimension}D</span>
-          <span class="chip">Status: ${detail.status}</span>
+          <span class="chip">Dimension: ${escapeHtml(detail.dimension)}D</span>
+          <span class="chip">Status: ${escapeHtml(detail.status)}</span>
         </div>
 
         <div class="kpi-grid" style="grid-template-columns: 1fr 1fr; margin-top: 8px;">
@@ -2669,7 +2893,7 @@ async function openSubgroupDrawer(item) {
       </div>
     `;
   } catch (err) {
-    drawerBody.innerHTML = `<div style="color: #dc2626;">Failed to load subgroup details: ${err.message}</div>`;
+    drawerBody.innerHTML = `<div style="color: #dc2626;">Failed to load subgroup details: ${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -2836,7 +3060,7 @@ async function loadGlobalFidelity() {
         }
         return `
         <tr>
-          <td style="font-weight: 500;">${nm.column}</td>
+          <td style="font-weight: 500;">${escapeHtml(nm.column)}</td>
           <td class="num">${nm.wasserstein_distance.toFixed(4)}</td>
           <td class="num">${normW.toFixed(3)}</td>
           <td>${badgeHtml}</td>
@@ -2860,8 +3084,8 @@ async function loadGlobalFidelity() {
           }
           return `
             <tr>
-              <td style="font-weight: 500;">${am.column1} &times; ${am.column2}</td>
-              <td style="font-size: 0.8rem; color: var(--text-secondary);">${am.metric_type}</td>
+              <td style="font-weight: 500;">${escapeHtml(am.column1)} &times; ${escapeHtml(am.column2)}</td>
+              <td style="font-size: 0.8rem; color: var(--text-secondary);">${escapeHtml(am.metric_type)}</td>
               <td class="num">${realVal}</td>
               <td class="num">${synthVal}</td>
               <td class="num font-bold">${shift}</td>
@@ -2918,11 +3142,11 @@ async function loadDataPreparation() {
     if (schemaTbody && res.schema) {
       schemaTbody.innerHTML = res.schema.map((sc) => `
         <tr>
-          <td style="font-weight: 500;">${sc.column}</td>
-          <td style="font-family: var(--font-mono); font-size: 0.8rem;">${sc.train_type}</td>
-          <td style="font-family: var(--font-mono); font-size: 0.8rem;">${sc.holdout_type}</td>
-          <td style="font-family: var(--font-mono); font-size: 0.8rem;">${sc.synth_type}</td>
-          <td class="num">${sc.unique_values_train}</td>
+          <td style="font-weight: 500;">${escapeHtml(sc.column)}</td>
+          <td style="font-family: var(--font-mono); font-size: 0.8rem;">${escapeHtml(sc.train_type)}</td>
+          <td style="font-family: var(--font-mono); font-size: 0.8rem;">${escapeHtml(sc.holdout_type)}</td>
+          <td style="font-family: var(--font-mono); font-size: 0.8rem;">${escapeHtml(sc.synth_type)}</td>
+          <td class="num">${escapeHtml(sc.unique_values_train)}</td>
         </tr>
       `).join("");
     }
@@ -2930,9 +3154,9 @@ async function loadDataPreparation() {
     const previewTbody = document.getElementById("trainPreviewBody");
     if (previewTbody && res.train_preview && res.train_preview.length > 0) {
       const cols = Object.keys(res.train_preview[0]);
-      document.getElementById("trainPreviewHead").innerHTML = `<tr>${cols.map((c) => `<th>${c}</th>`).join("")}</tr>`;
+      document.getElementById("trainPreviewHead").innerHTML = `<tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr>`;
       previewTbody.innerHTML = res.train_preview.map((row) => `
-        <tr>${cols.map((c) => `<td>${row[c] !== null && row[c] !== undefined ? row[c] : "<em>null</em>"}</td>`).join("")}</tr>
+        <tr>${cols.map((c) => `<td>${row[c] !== null && row[c] !== undefined ? escapeHtml(String(row[c])) : "<em>null</em>"}</td>`).join("")}</tr>
       `).join("");
     }
   } catch (err) {
@@ -3104,7 +3328,7 @@ export async function loadGlobalFidelityDashboard(sessionId = "benchmark") {
 
     const limitationAlert = document.getElementById("gfiLimitationAlert");
     if (limitationAlert) {
-      limitationAlert.innerHTML = `<strong>Error loading Global Fidelity:</strong> ${err.message || "Failed to load analytical metrics."}`;
+      limitationAlert.innerHTML = `<strong>Error loading Global Fidelity:</strong> ${escapeHtml(err.message || "Failed to load analytical metrics.")}`;
     }
   }
 }
@@ -3118,7 +3342,7 @@ function updateGfiTopBar(report, sessionId) {
     sessions.forEach((s) => {
       const sid = s.id || s.session_id;
       if (sid !== "benchmark") {
-        optionsHtml += `<option value="${sid}" ${sid === sessionId ? "selected" : ""}>${s.name || sid}</option>`;
+        optionsHtml += `<option value="${escapeHtml(sid)}" ${sid === sessionId ? "selected" : ""}>${escapeHtml(s.name || sid)}</option>`;
       }
     });
     datasetSelect.innerHTML = optionsHtml;
@@ -3288,7 +3512,7 @@ function updateGfiFeatureList(distMap) {
     select.innerHTML = gfiFeatureList.map((name) => {
       const feat = distMap[name];
       const typeTag = feat.type === "numerical" ? "num" : "cat";
-      return `<option value="${name}">${name} (${typeTag})</option>`;
+      return `<option value="${escapeHtml(name)}">${escapeHtml(name)} (${escapeHtml(typeTag)})</option>`;
     }).join("");
 
     if (gfiFeatureList.length > 0) {
@@ -3445,11 +3669,11 @@ export function updateSelectedFeatureDistribution(featName) {
         </div>
         <div class="gfi-tech-item">
           <div class="gfi-tech-term">Largest Category Shift</div>
-          <div class="gfi-tech-def"><strong>${d.largest_shift_cat || 'None'}</strong> (${((d.largest_shift_diff || 0) * 100).toFixed(2)}%)</div>
+          <div class="gfi-tech-def"><strong>${escapeHtml(d.largest_shift_cat || 'None')}</strong> (${((d.largest_shift_diff || 0) * 100).toFixed(2)}%)</div>
         </div>
         <div class="gfi-tech-item">
           <div class="gfi-tech-term">Extra / Dropped Categories</div>
-          <div class="gfi-tech-def">Extra: ${d.novel_categories?.length ? d.novel_categories.join(", ") : "None"} | Dropped: ${d.dropped_categories?.length ? d.dropped_categories.join(", ") : "None"}</div>
+          <div class="gfi-tech-def">Extra: ${d.novel_categories?.length ? d.novel_categories.map(c => escapeHtml(c)).join(", ") : "None"} | Dropped: ${d.dropped_categories?.length ? d.dropped_categories.map(c => escapeHtml(c)).join(", ") : "None"}</div>
         </div>
         <div class="gfi-tech-item">
           <div class="gfi-tech-term">Missing Values</div>
@@ -3503,9 +3727,17 @@ function updateGfiRelationshipsTable(relationships) {
       badgeLabel = "Slight Diff";
     }
 
+    const mTag = rel.metric_label || (
+      rel.metric_type === "pearson_correlation" ? "Pearson r"
+      : rel.metric_type === "spearman_correlation" ? "Spearman ρ"
+      : rel.metric_type === "cramers_v" ? "Cramér's V"
+      : ""
+    );
+    const mBadge = mTag ? ` <span style="font-size:0.68rem;font-weight:500;color:#64748b;background:#f1f5f9;padding:1px 5px;border-radius:4px;margin-left:4px;">${escapeHtml(mTag)}</span>` : "";
+
     return `
       <tr data-rel-idx="${rel.index || idx + 1}" title="Click for details">
-        <td style="font-weight: 600; color: #14241d;">${rel.feature_pair}</td>
+        <td style="font-weight: 600; color: #14241d;">${escapeHtml(rel.feature_pair)}${mBadge}</td>
         <td style="text-align: right; font-family: var(--font-mono); font-size: 0.78rem;">${rel.real_value !== null ? Number(rel.real_value).toFixed(2) : "—"}</td>
         <td style="text-align: right; font-family: var(--font-mono); font-size: 0.78rem;">${rel.synthetic_value !== null ? Number(rel.synthetic_value).toFixed(2) : "—"}</td>
         <td style="text-align: center;"><span class="gfi-badge-status ${badgeClass}">${badgeLabel}</span></td>
@@ -3614,7 +3846,7 @@ function openGfiRelationshipDetailModal(rel) {
   const bodyHtml = `
     <div style="display:flex; flex-direction:column; gap:14px;">
       <div style="background:#f2efe8; border:1px solid #e2ddd3; border-radius:8px; padding:12px 14px;">
-        <div style="font-size:1.05rem; font-weight:700; color:#14241d;">${col1} and ${col2}</div>
+        <div style="font-size:1.05rem; font-weight:700; color:#14241d;">${escapeHtml(col1)} and ${escapeHtml(col2)}</div>
         <div style="font-size:0.86rem; color:#3c4e46; margin-top:4px; line-height:1.45;">${plainTakeaway}</div>
       </div>
 
@@ -3690,8 +3922,8 @@ function updateGfiDataIntegrity(integrity) {
       const isPass = r.status === "Passed";
       return `
         <tr>
-          <td style="font-weight: 600; color: #14241d;">${r.rule}</td>
-          <td style="color: #5d6e66; font-size: 0.78rem;">${r.dataset}</td>
+          <td style="font-weight: 600; color: #14241d;">${escapeHtml(r.rule)}</td>
+          <td style="color: #5d6e66; font-size: 0.78rem;">${escapeHtml(r.dataset)}</td>
           <td style="text-align: right; font-family: var(--font-mono); font-size: 0.78rem;">${r.eligible_records ? formatNum(r.eligible_records) : "—"}</td>
           <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: ${isPass ? "#0a5136" : "#92201b"};">${r.violations}</td>
           <td style="text-align: center;">
@@ -3724,11 +3956,11 @@ function updateGfiValidationList(validations) {
         <div class="gfi-val-item-left">
           <span class="gfi-val-item-icon ${iconClass}">${iconChar}</span>
           <div>
-            <div class="gfi-val-name">${v.name}</div>
-            <div class="gfi-val-desc">${v.description}</div>
+            <div class="gfi-val-name">${escapeHtml(v.name)}</div>
+            <div class="gfi-val-desc">${escapeHtml(v.description)}</div>
           </div>
         </div>
-        <span class="gfi-val-badge ${badgeClass}">${v.status}</span>
+        <span class="gfi-val-badge ${badgeClass}">${escapeHtml(v.status)}</span>
       </div>
     `;
   }).join("");
@@ -3753,32 +3985,32 @@ function showGfiValidationDetailModal(v) {
     <div style="display:flex; flex-direction:column; gap:16px;">
       <div style="display:flex; justify-content:space-between; align-items:center; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px 14px;">
         <div>
-          <div style="font-size:1.05rem; font-weight:700; color:#0f172a;">${v.name}</div>
-          <div style="font-size:0.78rem; color:#64748b; margin-top:2px;">${v.description}</div>
+          <div style="font-size:1.05rem; font-weight:700; color:#0f172a;">${escapeHtml(v.name)}</div>
+          <div style="font-size:0.78rem; color:#64748b; margin-top:2px;">${escapeHtml(v.description)}</div>
         </div>
-        <span class="gfi-val-badge ${isPass ? 'passed' : isNA ? 'not-available' : 'partial'}" style="font-size:0.8rem; padding:4px 10px;">${v.status}</span>
+        <span class="gfi-val-badge ${isPass ? 'passed' : isNA ? 'not-available' : 'partial'}" style="font-size:0.8rem; padding:4px 10px;">${escapeHtml(v.status)}</span>
       </div>
 
       <div>
         <div style="font-size:0.74rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#334155; margin-bottom:4px;">1. Purpose in Plain Language</div>
-        <div style="font-size:0.82rem; color:#475569; line-height:1.5;">${v.purpose || v.description}</div>
+        <div style="font-size:0.82rem; color:#475569; line-height:1.5;">${escapeHtml(v.purpose || v.description)}</div>
       </div>
 
       <div>
         <div style="font-size:0.74rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#334155; margin-bottom:4px;">2. Actual Execution Result & Evidence</div>
         <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:10px 12px; font-size:0.8rem; font-family:var(--font-mono); color:#1e293b;">
-          ${v.evidence || "No specific evidence recorded."}
+          ${escapeHtml(v.evidence || "No specific evidence recorded.")}
         </div>
       </div>
 
       <div>
         <div style="font-size:0.74rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#334155; margin-bottom:4px;">3. What This Result Establishes</div>
-        <div style="font-size:0.82rem; color:#065f46; line-height:1.5;">${v.what_it_establishes || "Verifies that the analytical pipeline operates as calibrated."}</div>
+        <div style="font-size:0.82rem; color:#065f46; line-height:1.5;">${escapeHtml(v.what_it_establishes || "Verifies that the analytical pipeline operates as calibrated.")}</div>
       </div>
 
       <div>
         <div style="font-size:0.74rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#334155; margin-bottom:4px;">4. Limitations & Methodological Boundaries</div>
-        <div style="font-size:0.8rem; color:#64748b; line-height:1.5;">${v.limitations || "Operates strictly within the scope of global aggregate fidelity."}</div>
+        <div style="font-size:0.8rem; color:#64748b; line-height:1.5;">${escapeHtml(v.limitations || "Operates strictly within the scope of global aggregate fidelity.")}</div>
       </div>
     </div>
   `;
@@ -3805,7 +4037,7 @@ function updateGfiFindingsList(findings) {
       <div class="gfi-finding-card" data-finding-idx="${idx}" style="cursor:pointer;" title="Click to view details and jump to comparison">
         <div class="gfi-finding-left">
           <span class="gfi-finding-icon">${iconChar}</span>
-          <span class="gfi-finding-text">${f.text}</span>
+          <span class="gfi-finding-text">${escapeHtml(f.text)}</span>
         </div>
         <span class="gfi-finding-chevron">›</span>
       </div>
@@ -3857,7 +4089,7 @@ function showGfiDetailedStatsModal(featName) {
     const d = feat.detailed_stats || {};
     bodyHtml = `
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
-        <span style="font-size:1.1rem; font-weight:700; color:#0f172a;">${feat.name} <span style="font-size:0.8rem; color:#2563eb;">(Numerical Feature)</span></span>
+        <span style="font-size:1.1rem; font-weight:700; color:#0f172a;">${escapeHtml(feat.name)} <span style="font-size:0.8rem; color:#2563eb;">(Numerical Feature)</span></span>
         <span class="gfi-diff-badge" style="background:#0e3e2d;">Diff: ${feat.wasserstein_distance !== null ? Number(feat.wasserstein_distance).toFixed(2) : "—"}${unit}</span>
       </div>
 
@@ -3895,7 +4127,7 @@ function showGfiDetailedStatsModal(featName) {
           <div style="font-size:0.75rem; color:#3c4e46; margin-top:4px;">Lower values mean the synthetic column is closer to the real data.</div>
         </div>
       </div>
-      <div style="font-size:0.8rem; color:#475569;">${feat.interpretation}</div>
+      <div style="font-size:0.8rem; color:#475569;">${escapeHtml(feat.interpretation)}</div>
     `;
   } else {
     const cats = (feat.chart_data && feat.chart_data.categories) || [];
@@ -3908,7 +4140,7 @@ function showGfiDetailedStatsModal(featName) {
       const diff = Math.abs((realP[idx] || 0) - (synthP[idx] || 0));
       return `
         <tr>
-          <td style="font-weight:600;">${cat}</td>
+          <td style="font-weight:600;">${escapeHtml(cat)}</td>
           <td style="text-align:right; font-family:var(--font-mono);">${rp}</td>
           <td style="text-align:right; font-family:var(--font-mono);">${sp}</td>
           <td style="text-align:right; font-family:var(--font-mono); font-weight:600; color:${diff > 0.05 ? '#b45309' : '#059669'};">${(diff * 100).toFixed(1)}%</td>
@@ -3918,7 +4150,7 @@ function showGfiDetailedStatsModal(featName) {
 
     bodyHtml = `
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
-        <span style="font-size:1.1rem; font-weight:700; color:#0f172a;">${feat.name} <span style="font-size:0.8rem; color:#7c3aed;">(Categorical Feature)</span></span>
+        <span style="font-size:1.1rem; font-weight:700; color:#0f172a;">${escapeHtml(feat.name)} <span style="font-size:0.8rem; color:#7c3aed;">(Categorical Feature)</span></span>
         <span class="gfi-diff-badge" style="background:#2563eb;">TVD = ${feat.tvd !== null ? Number(feat.tvd).toFixed(3) : "—"}</span>
       </div>
 
@@ -3942,7 +4174,7 @@ function showGfiDetailedStatsModal(featName) {
           </tbody>
         </table>
       </div>
-      <div style="font-size:0.8rem; color:#475569;">${feat.interpretation}</div>
+      <div style="font-size:0.8rem; color:#475569;">${escapeHtml(feat.interpretation)}</div>
     `;
   }
 
@@ -3966,7 +4198,7 @@ function showGfiAllRelationshipsModal() {
 
     return `
       <tr data-rel-modal-idx="${rel.index || idx + 1}" style="cursor:pointer;" title="Click for details">
-        <td style="font-weight:600; color:#14241d;">${rel.feature_pair}</td>
+        <td style="font-weight:600; color:#14241d;">${escapeHtml(rel.feature_pair)}</td>
         <td style="text-align:right; font-family:var(--font-mono); font-size:0.78rem;">${rel.real_value !== null ? Number(rel.real_value).toFixed(2) : "—"}</td>
         <td style="text-align:right; font-family:var(--font-mono); font-size:0.78rem;">${rel.synthetic_value !== null ? Number(rel.synthetic_value).toFixed(2) : "—"}</td>
         <td style="text-align:center;"><span class="gfi-badge-status ${badgeClass}">${badgeLabel}</span></td>
@@ -4020,8 +4252,8 @@ function showGfiAllRulesModal() {
     const isPass = r.status === "Passed";
     return `
       <tr>
-        <td style="font-weight:600; color:#14241d;">${r.rule}</td>
-        <td style="color:#5d6e66; font-size:0.78rem;">${r.dataset}</td>
+        <td style="font-weight:600; color:#14241d;">${escapeHtml(r.rule)}</td>
+        <td style="color:#5d6e66; font-size:0.78rem;">${escapeHtml(r.dataset)}</td>
         <td style="text-align:right; font-family:var(--font-mono); font-size:0.78rem;">${r.eligible_records ? formatNum(r.eligible_records) : "—"}</td>
         <td style="text-align:right; font-family:var(--font-mono); font-weight:600; color:${isPass ? '#0a5136' : '#92201b'};">${r.violations}</td>
         <td style="text-align:center;">
@@ -4064,7 +4296,7 @@ function showGfiSingleFindingModal(finding) {
   if (finding.action_target === "distribution" && finding.target_feature) {
     actionBtnHtml = `
       <button class="btn btn-sm btn-primary" id="btnGfiJumpToFeature" style="margin-top:12px;" type="button">
-        Jump to Feature Comparison (${finding.target_feature}) →
+        Jump to Feature Comparison (${escapeHtml(finding.target_feature)}) →
       </button>
     `;
   } else if (finding.action_target === "relationship") {
@@ -4083,10 +4315,10 @@ function showGfiSingleFindingModal(finding) {
 
   const bodyHtml = `
     <div style="padding:10px 0; display:flex; flex-direction:column; gap:14px;">
-      <div style="font-size:1.05rem; font-weight:700; color:#0f172a;">${finding.text}</div>
+      <div style="font-size:1.05rem; font-weight:700; color:#0f172a;">${escapeHtml(finding.text)}</div>
       <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:14px; font-size:0.84rem; color:#334155; line-height:1.6;">
         <strong>Observed Difference & Evidence:</strong><br/>
-        ${finding.detail}
+        ${escapeHtml(finding.detail)}
       </div>
       <div style="font-size:0.8rem; color:#64748b;">
         <strong>Statistical Takeaway:</strong> Review the detailed distributions, correlations, and domain constraints before downstream model training or deployment.
@@ -4294,7 +4526,20 @@ export async function loadLocalRealityCoverageDashboard(sessionId = "benchmark")
     }
     if (totalExamined) totalExamined.textContent = formatNum(banner.total_regions_examined);
     if (notFlagged) notFlagged.textContent = formatNum(banner.regions_not_flagged);
-    if (flaggedCount) flaggedCount.textContent = formatNum(banner.regions_flagged);
+    const sc = data.summary_counts || banner.summary_counts || null;
+    if (flaggedCount) {
+      const confirmedDefects = (sc && typeof sc.confirmed_defects_total === "number")
+        ? sc.confirmed_defects_total
+        : (typeof banner.confirmed_defects_count === "number" ? banner.confirmed_defects_count : banner.regions_flagged);
+      flaggedCount.textContent = formatNum(confirmedDefects);
+    }
+    const unconfEl = document.getElementById("lrcUnconfirmedCount");
+    if (unconfEl) {
+      const unconfCnt = (sc && typeof sc.descriptive_unconfirmed_total === "number")
+        ? sc.descriptive_unconfirmed_total
+        : (typeof banner.descriptive_unconfirmed_count === "number" ? banner.descriptive_unconfirmed_count : null);
+      unconfEl.textContent = unconfCnt !== null ? formatNum(unconfCnt) : "—";
+    }
 
     // 2. Render Flagged-Group Cards
     const flaggedCards = data.flagged_cards || [];
@@ -4328,8 +4573,8 @@ export async function loadLocalRealityCoverageDashboard(sessionId = "benchmark")
           <div class="lrc-card-top">
             <span class="lrc-card-rank">${card.rank}</span>
             <div class="lrc-card-headings">
-              <h3 class="lrc-card-name">${card.name}</h3>
-              <p class="lrc-card-def">${conditionText}</p>
+              <h3 class="lrc-card-name">${escapeHtml(card.name)}</h3>
+              <p class="lrc-card-def">${escapeHtml(conditionText)}</p>
             </div>
           </div>
 
@@ -4401,7 +4646,7 @@ export async function loadLocalRealityCoverageDashboard(sessionId = "benchmark")
     if (cardsContainer) {
       cardsContainer.innerHTML = `
         <div style="grid-column: 1 / -1; padding: 30px; text-align: center; color: #dc2626; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px;">
-          <strong>Error loading Local Reality Coverage:</strong> ${err.message || err}
+          <strong>Error loading Local Reality Coverage:</strong> ${escapeHtml(err.message || err)}
         </div>
       `;
     }
@@ -4689,8 +4934,8 @@ export async function loadAuthenticityGapDashboard(sessionId = "benchmark") {
         item.className = "agq-category-item";
         item.innerHTML = `
           <div class="agq-cat-left">
-            <span class="agq-cat-dot" style="background-color: ${cat.color};"></span>
-            <span class="agq-cat-name">${cat.name}</span>
+            <span class="agq-cat-dot" style="background-color: ${escapeHtml(cat.color)};"></span>
+            <span class="agq-cat-name">${escapeHtml(cat.name)}</span>
           </div>
           <div class="agq-cat-right">
             <span class="agq-cat-count">${cat.count}</span>
@@ -4739,12 +4984,12 @@ export async function loadAuthenticityGapDashboard(sessionId = "benchmark") {
           const prBadgeClass = f.priority === "High" ? "agq-badge-priority-high" : "agq-badge-priority-med";
 
           tr.innerHTML = `
-            <td style="text-align: center;"><span class="agq-rank-badge">${f.rank}</span></td>
-            <td><strong>${f.feature_or_group}</strong></td>
-            <td><span style="color: #475569;">${f.gap_category}</span></td>
-            <td><span style="font-family: var(--font-mono, monospace); font-size: 0.76rem;">${f.real_vs_synthetic_difference}</span></td>
-            <td><span class="${evBadgeClass}">${f.evidence_status}</span></td>
-            <td><span class="${prBadgeClass}">${f.priority}</span></td>
+            <td style="text-align: center;"><span class="agq-rank-badge">${escapeHtml(f.rank)}</span></td>
+            <td><strong>${escapeHtml(f.feature_or_group)}</strong></td>
+            <td><span style="color: #475569;">${escapeHtml(f.gap_category)}</span></td>
+            <td><span style="font-family: var(--font-mono, monospace); font-size: 0.76rem;">${escapeHtml(f.real_vs_synthetic_difference)}</span></td>
+            <td><span class="${evBadgeClass}">${escapeHtml(f.evidence_status)}</span></td>
+            <td><span class="${prBadgeClass}">${escapeHtml(f.priority)}</span></td>
           `;
 
           tr.addEventListener("click", () => {
@@ -4789,11 +5034,11 @@ export async function loadAuthenticityGapDashboard(sessionId = "benchmark") {
               ${iconSvg}
             </span>
             <div class="agq-evidence-info">
-              <span class="agq-evidence-title">${item.title}</span>
-              <span class="agq-evidence-subtitle">${item.subtitle}</span>
+              <span class="agq-evidence-title">${escapeHtml(item.title)}</span>
+              <span class="agq-evidence-subtitle">${escapeHtml(item.subtitle)}</span>
             </div>
           </div>
-          <span class="${pillClass}">${item.badge}</span>
+          <span class="${pillClass}">${escapeHtml(item.badge)}</span>
         `;
         eqList.appendChild(row);
       });
@@ -4810,7 +5055,7 @@ export async function loadAuthenticityGapDashboard(sessionId = "benchmark") {
         tRow.innerHTML = `
           <div class="agq-takeaway-left">
             <span class="agq-takeaway-icon">${t.icon || "💡"}</span>
-            <span class="agq-takeaway-text">${t.text}</span>
+            <span class="agq-takeaway-text">${escapeHtml(t.text)}</span>
           </div>
           <span class="agq-takeaway-arrow">›</span>
         `;
@@ -4896,8 +5141,8 @@ export function openAgqFindingModal(finding) {
     if (callouts.length > 0) {
       c1El.style.display = "flex";
       c1El.innerHTML = `
-        <div class="agq-callout-bold">${callouts[0].bold}</div>
-        <div class="agq-callout-text">${callouts[0].text}</div>
+        <div class="agq-callout-bold">${escapeHtml(callouts[0].bold)}</div>
+        <div class="agq-callout-text">${escapeHtml(callouts[0].text)}</div>
       `;
     } else {
       c1El.style.display = "none";
@@ -4907,8 +5152,8 @@ export function openAgqFindingModal(finding) {
     if (callouts.length > 1) {
       c2El.style.display = "flex";
       c2El.innerHTML = `
-        <div class="agq-callout-bold">${callouts[1].bold}</div>
-        <div class="agq-callout-text">${callouts[1].text}</div>
+        <div class="agq-callout-bold">${escapeHtml(callouts[1].bold)}</div>
+        <div class="agq-callout-text">${escapeHtml(callouts[1].text)}</div>
       `;
     } else {
       c2El.style.display = "none";
@@ -4930,9 +5175,9 @@ export function openAgqFindingModal(finding) {
   if (baseExpEl) baseExpEl.textContent = finding.baseline_explanation;
   if (diagContentEl) {
     diagContentEl.innerHTML = `
-      <div><strong>Metric Definition:</strong> ${finding.metric_name || "Absolute and distribution difference"}</div>
+      <div><strong>Metric Definition:</strong> ${escapeHtml(finding.metric_name || "Absolute and distribution difference")}</div>
       <div><strong>Applicable Records:</strong> Real: ${formatNum(finding.real_records_count)} | Synthetic: ${formatNum(finding.synthetic_records_count)}</div>
-      <div><strong>Observed Difference:</strong> ${finding.difference_and_units}</div>
+      <div><strong>Observed Difference:</strong> ${escapeHtml(finding.difference_and_units)}</div>
       <div><strong>Scientific Limitation:</strong> Statistical differences reflect empirical sample divergence and may be bounded by sample size.</div>
     `;
   }
@@ -5049,8 +5294,34 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
       }
     }
 
+    const statusBanner = document.getElementById("mod4StatusBanner");
+    const statusBannerText = document.getElementById("mod4StatusBannerText");
+    const m4RawStatus = res && res.status ? String(res.status).toLowerCase() : "";
+    if (statusBanner && statusBannerText) {
+      if (m4RawStatus === "skipped") {
+        statusBanner.style.display = "block";
+        statusBanner.style.background = "#f8fafc";
+        statusBanner.style.borderColor = "#cbd5e1";
+        statusBanner.style.color = "#334155";
+        statusBannerText.textContent = `Skipped — ${res.reason || "No binary target column was selected for downstream utility evaluation."}`;
+      } else if (m4RawStatus === "ineligible") {
+        statusBanner.style.display = "block";
+        statusBanner.style.background = "#fef3c7";
+        statusBanner.style.borderColor = "#fcd34d";
+        statusBanner.style.color = "#92400e";
+        statusBannerText.textContent = `Ineligible (Binary Classification Only) — ${res.reason || "Selected target column is not eligible for binary predictive evaluation."}`;
+      } else {
+        statusBanner.style.display = "none";
+        statusBannerText.textContent = "";
+      }
+    }
+
     if (tbody && res) {
-      if (isFailedEval) {
+      if (m4RawStatus === "skipped" || m4RawStatus === "ineligible") {
+        const label = m4RawStatus === "skipped" ? "Evaluation Skipped" : "Target Ineligible";
+        const detail = escapeHtml(res.reason || "Select a binary target column in Step 4 (Configure Audit) to evaluate predictive utility.");
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #475569; padding: 18px;"><strong>${label}:</strong> ${detail}</td></tr>`;
+      } else if (isFailedEval) {
         const errDetail = String(
           res.message
           || (res.module4_result && Array.isArray(res.module4_result.validation_errors) && res.module4_result.validation_errors.join("; "))
@@ -5109,8 +5380,97 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
             <td class="num">${_fmtMetric(bControl.pr_auc_mean)} &plusmn; ${_fmtMetric(bControl.pr_auc_std)}</td>
           </tr>
         `;
-      } else {
+      } else if (sessionId === "benchmark") {
         tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #64748b; padding: 18px;">Benchmark data unavailable</td></tr>`;
+      } else {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #475569; padding: 18px;">Predictive evaluation has not been run yet for this session. Select a binary target column above and click <strong>Evaluate</strong>.</td></tr>`;
+      }
+    }
+
+    // Populate and wire in-tab binary target + positive-class selectors for custom sessions
+    const evalControls = document.getElementById("mod4EvalControls");
+    const targetSelect = document.getElementById("mod4TargetSelect");
+    const posLabelWrap = document.getElementById("mod4PositiveLabelWrap");
+    const posLabelSelect = document.getElementById("mod4PositiveLabel");
+    const evalBtn = document.getElementById("btnMod4Evaluate");
+    if (evalControls && targetSelect && evalBtn) {
+      if (sessionId === "benchmark") {
+        evalControls.style.display = "none";
+        if (posLabelWrap) posLabelWrap.style.display = "none";
+      } else {
+        evalControls.style.display = "flex";
+        evalControls.dataset.sessionId = sessionId;
+        const prevTarget = (res && res.target_column) || "";
+        const prevPosLabel = (res && res.positive_class !== undefined && res.positive_class !== null)
+          ? String(res.positive_class)
+          : null;
+        fetch(`/api/data-preparation/schema?session_id=${encodeURIComponent(sessionId)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((schemaRes) => {
+            if (evalControls.dataset.sessionId !== sessionId) return;
+            const cols = (schemaRes && Array.isArray(schemaRes.schema))
+              ? schemaRes.schema.map((sc) => sc.column).filter(Boolean)
+              : [];
+            targetSelect.innerHTML = "";
+            const placeholder = document.createElement("option");
+            placeholder.value = "";
+            placeholder.textContent = "-- Select binary target --";
+            targetSelect.appendChild(placeholder);
+            cols.forEach((col) => {
+              const opt = document.createElement("option");
+              opt.value = col;
+              opt.textContent = col;
+              if (col === prevTarget) opt.selected = true;
+              targetSelect.appendChild(opt);
+            });
+            populatePositiveLabelSelect(sessionId, prevTarget, posLabelWrap, posLabelSelect, prevPosLabel);
+          })
+          .catch(() => {});
+
+        if (!targetSelect.dataset.posListener) {
+          targetSelect.dataset.posListener = "true";
+          targetSelect.addEventListener("change", () => {
+            const activeSid = evalControls.dataset.sessionId;
+            populatePositiveLabelSelect(activeSid, targetSelect.value, posLabelWrap, posLabelSelect, null);
+          });
+        }
+
+        if (!evalBtn.dataset.hasListener) {
+          evalBtn.dataset.hasListener = "true";
+          evalBtn.addEventListener("click", async () => {
+            const activeSid = evalControls.dataset.sessionId;
+            const chosenTarget = targetSelect.value;
+            const chosenPosLabel = (posLabelSelect && posLabelSelect.value !== "") ? posLabelSelect.value : null;
+            if (!activeSid || !chosenTarget) {
+              alert("Please select a binary target column first.");
+              return;
+            }
+            if (posLabelWrap && posLabelWrap.dataset.needsExplicit === "true" && !chosenPosLabel) {
+              alert(`Please select a positive class for binary target '${chosenTarget}' first.`);
+              return;
+            }
+            evalBtn.disabled = true;
+            const origText = evalBtn.textContent;
+            evalBtn.textContent = "Evaluating...";
+            try {
+              const payload = { session_id: activeSid, target_column: chosenTarget };
+              if (chosenPosLabel !== null) payload.positive_label = chosenPosLabel;
+              const resp = await fetch("/api/downstream-utility/evaluate", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload),
+              });
+              const data = await resp.json();
+              if (!resp.ok) throw new Error(data.message || `HTTP ${resp.status}`);
+              await loadDownstreamUtilityTab(activeSid);
+            } catch (err) {
+              alert(`Predictive evaluation failed: ${err.message}`);
+            } finally {
+              evalBtn.disabled = false;
+              evalBtn.textContent = origText;
+            }
+          });
+        }
       }
     }
 
@@ -5317,7 +5677,7 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
     }
   } catch (err) {
     if (tbody) {
-      tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #dc2626; padding: 24px;">Failed to load downstream utility data: ${err.message}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #dc2626; padding: 24px;">Failed to load downstream utility data: ${escapeHtml(err.message)}</td></tr>`;
     }
   }
 }

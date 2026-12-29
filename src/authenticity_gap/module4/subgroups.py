@@ -54,6 +54,8 @@ def apply_condition(series: pd.Series, cond: SubgroupCondition) -> pd.Series:
         if isinstance(val, (list, tuple)) and len(val) == 2:
             return (series >= float(val[0])) & (series <= float(val[1]))
         raise ValueError(f"'between' operator requires a 2-element tuple/list, got {val}")
+    elif op == "is_null":
+        return series.isna() if bool(val) else series.notna()
     else:
         raise ValueError(f"Unsupported operator '{op}' in condition.")
 

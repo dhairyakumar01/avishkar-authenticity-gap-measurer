@@ -134,7 +134,11 @@ export function renderUtilityChart(canvasId, utilityData) {
       },
     ];
   } else {
-    // No utility data available — render honest empty message on canvas
+    // No utility data available — size canvas properly and wrap text so nothing clips
+    const wrapW = Math.max(260, ctx.parentElement ? ctx.parentElement.clientWidth : 600);
+    const wrapH = Math.max(180, ctx.parentElement ? ctx.parentElement.clientHeight : 260);
+    ctx.width = wrapW;
+    ctx.height = wrapH;
     const c2d = ctx.getContext("2d");
     if (c2d) {
       c2d.clearRect(0, 0, ctx.width, ctx.height);
@@ -143,7 +147,26 @@ export function renderUtilityChart(canvasId, utilityData) {
       c2d.fillStyle = "#5d6e66";
       c2d.textAlign = "center";
       c2d.textBaseline = "middle";
-      c2d.fillText("Utility metrics unavailable — run an evaluation to display chart.", ctx.width / 2, ctx.height / 2);
+      const msg = (utilityData && utilityData.reason)
+        ? String(utilityData.reason)
+        : "Predictive performance was not evaluated for this session. Configure a binary target column to run evaluation.";
+      const maxTextW = Math.max(200, ctx.width - 48);
+      const words = msg.split(/\s+/);
+      const lines = [];
+      let line = "";
+      words.forEach((w) => {
+        const test = line ? `${line} ${w}` : w;
+        if (c2d.measureText(test).width > maxTextW && line) {
+          lines.push(line);
+          line = w;
+        } else {
+          line = test;
+        }
+      });
+      if (line) lines.push(line);
+      const lineH = 20;
+      const startY = ctx.height / 2 - ((lines.length - 1) * lineH) / 2;
+      lines.forEach((ln, idx) => c2d.fillText(ln, ctx.width / 2, startY + idx * lineH));
       c2d.restore();
     }
     return;

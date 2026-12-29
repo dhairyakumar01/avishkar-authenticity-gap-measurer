@@ -582,7 +582,7 @@
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>
                 </div>
                 <div class="lrc-kpi-meta">
-                  <span class="lrc-kpi-label">Regions not flagged</span>
+                  <span class="lrc-kpi-label">Not in displayed cards</span>
                   <span class="lrc-kpi-val" id="lrcNotFlagged">—</span>
                 </div>
               </div>
@@ -592,8 +592,17 @@
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
                 </div>
                 <div class="lrc-kpi-meta">
-                  <span class="lrc-kpi-label">Regions flagged</span>
+                  <span class="lrc-kpi-label">Confirmed defects (FDR)</span>
                   <span class="lrc-kpi-val" id="lrcFlaggedCount" style="color:#dc2626;">—</span>
+                </div>
+              </div>
+              <div class="lrc-kpi-chip">
+                <div class="lrc-kpi-icon" style="background:#fef3c7;color:#92400e;">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+                </div>
+                <div class="lrc-kpi-meta">
+                  <span class="lrc-kpi-label">Unconfirmed (descriptive)</span>
+                  <span class="lrc-kpi-val" id="lrcUnconfirmedCount" style="color:#92400e;">—</span>
                 </div>
               </div>
             </div>
@@ -1069,6 +1078,9 @@
           </div>
 
           <div id="mod4FailureBanner" class="mod4-failure-banner"></div>
+          <div id="mod4StatusBanner" style="display: none; margin-bottom: 14px; padding: 12px 16px; border-radius: 8px; border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; font-size: 0.88rem;">
+            <span id="mod4StatusBannerText"></span>
+          </div>
 
           <!-- Utility Results Card & Table -->
           <div class="table-card mod4-section-card">
@@ -1076,6 +1088,19 @@
               <div>
                 <h3 class="mod4-card-title">Real vs. Synthetic Model Comparison</h3>
                 <p class="mod4-card-subtitle">Higher bars mean better performance. Overall delta shows <code>TSTR &minus; TRTR</code> (negative = synthetic lower).</p>
+              </div>
+              <div id="mod4EvalControls" style="display: none; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <label for="mod4TargetSelect" style="font-size: 0.78rem; color: #475569; font-weight: 600;">Binary target:</label>
+                <select id="mod4TargetSelect" class="form-select" style="width: auto; min-width: 170px; padding: 5px 10px; font-size: 0.82rem;">
+                  <option value="">-- Select column --</option>
+                </select>
+                <span id="mod4PositiveLabelWrap" style="display: none; align-items: center; gap: 6px;">
+                  <label for="mod4PositiveLabel" style="font-size: 0.78rem; color: #475569; font-weight: 600;">Positive class:</label>
+                  <select id="mod4PositiveLabel" class="form-select" style="width: auto; min-width: 140px; padding: 5px 10px; font-size: 0.82rem;">
+                    <option value="">-- Select positive class --</option>
+                  </select>
+                </span>
+                <button type="button" class="btn btn-primary btn-sm" id="btnMod4Evaluate">Evaluate</button>
               </div>
             </div>
 
@@ -1565,7 +1590,7 @@
                       <div class="dropzone-primary-text">Drag and drop your file here</div>
                       <div class="dropzone-or-divider">or</div>
                       <button type="button" class="btn-browse-action real-browse-btn" tabindex="-1">Browse files</button>
-                      <div class="dropzone-formats-hint">Supports CSV, XLSX, XLS · Up to 25 MB</div>
+                      <div class="dropzone-formats-hint">Supports CSV, XLSX, XLS · Up to 15 MB</div>
                     </div>
                   </div>
 
@@ -1581,7 +1606,7 @@
                       <div class="file-info-col">
                         <div class="file-title" id="fileRealName">chicago_311_service_requests.csv</div>
                         <div class="file-details-line">
-                          <span id="fileRealFormat">CSV</span> · <span id="fileRealSize">5.2 MB</span> · <span id="fileRealTime">Uploaded just now</span>
+                          <span id="fileRealFormat">CSV</span> · <span id="fileRealSize">5.2 MB</span> · <span id="fileRealTime">Selected · ready to check</span>
                         </div>
                       </div>
                     </div>
@@ -1592,7 +1617,7 @@
                             <polyline points="20 6 9 17 4 12"></polyline>
                           </svg>
                         </span>
-                        <span class="badge-check-text">Uploaded</span>
+                        <span class="badge-check-text">Selected</span>
                       </div>
                       <div class="kebab-menu-container">
                         <button type="button" class="kebab-trigger" id="kebabTriggerReal" title="File actions" aria-label="File options">
@@ -1652,7 +1677,7 @@
                       <div class="dropzone-primary-text">Drag and drop your file here</div>
                       <div class="dropzone-or-divider">or</div>
                       <button type="button" class="btn-browse-action synth-browse-btn" tabindex="-1">Browse files</button>
-                      <div class="dropzone-formats-hint">Supports CSV, XLSX, XLS · Up to 25 MB</div>
+                      <div class="dropzone-formats-hint">Supports CSV, XLSX, XLS · Up to 15 MB</div>
                     </div>
                   </div>
 
@@ -1668,7 +1693,7 @@
                       <div class="file-info-col">
                         <div class="file-title" id="fileSynthName">chicago_311_service_requests_synthetic.csv</div>
                         <div class="file-details-line">
-                          <span id="fileSynthFormat">CSV</span> · <span id="fileSynthSize">5.1 MB</span> · <span id="fileSynthTime">Uploaded just now</span>
+                          <span id="fileSynthFormat">CSV</span> · <span id="fileSynthSize">5.1 MB</span> · <span id="fileSynthTime">Selected · ready to check</span>
                         </div>
                       </div>
                     </div>
@@ -1679,7 +1704,7 @@
                             <polyline points="20 6 9 17 4 12"></polyline>
                           </svg>
                         </span>
-                        <span class="badge-check-text">Uploaded</span>
+                        <span class="badge-check-text">Selected</span>
                       </div>
                       <div class="kebab-menu-container">
                         <button type="button" class="kebab-trigger" id="kebabTriggerSynth" title="File actions" aria-label="File options">
@@ -2253,7 +2278,7 @@
                 </button>
                 <span id="valBlockerHint" class="val-blocker-message"></span>
                 <button class="btn btn-primary val-primary-action-btn" id="btnValProceedToAudit" type="button">
-                  Run Check Analysis →
+                  Continue to Configure Audit →
                 </button>
               </div>
             </div>
@@ -2343,8 +2368,8 @@
               <div class="config-section-header">
                 <span class="config-section-icon">🎯</span>
                 <div>
-                  <h3 class="config-section-title">Target Column (Optional)</h3>
-                  <p class="config-section-desc">Pick the column you want to predict to compare real vs. synthetic model accuracy.</p>
+                  <h3 class="config-section-title">Target Column (Optional — Binary Classification)</h3>
+                  <p class="config-section-desc">Pick a binary target column (2 distinct classes) to compare real vs. synthetic model accuracy. Multiclass or regression targets are skipped with an explicit notice.</p>
                 </div>
               </div>
               <div class="config-section-body">
@@ -2352,6 +2377,14 @@
                   <select id="cfgTargetColumn" class="form-select" style="font-weight: 500;">
                     <option value="">-- Skip predictive model comparison --</option>
                   </select>
+                  <div style="font-size: 0.78rem; color: #64748b; margin-top: 6px;">Requires a binary target column (2 classes) and sufficient rows (≥100 recommended so the 20% held-out test split is meaningful).</div>
+                </div>
+                <div id="cfgPositiveLabelWrap" class="form-group" style="max-width: 480px; margin-top: 12px; margin-bottom: 4px; display: none;">
+                  <label for="cfgPositiveLabel" class="form-label" style="font-weight: 600;">Positive Class (Target Outcome):</label>
+                  <select id="cfgPositiveLabel" class="form-select" style="font-weight: 500;">
+                    <option value="">-- Select positive class --</option>
+                  </select>
+                  <div id="cfgPositiveLabelHint" style="font-size: 0.78rem; color: #64748b; margin-top: 5px;">Choose which class represents the positive outcome for Precision, Recall, F1, ROC-AUC, and PR-AUC.</div>
                 </div>
               </div>
             </div>
@@ -2487,8 +2520,8 @@
                 <div class="results-kpi-icon" style="color: #065f46;">⚖️</div>
                 <div class="results-kpi-meta">
                   <span class="results-kpi-val" id="kpiDoneEquiv" style="color: #065f46;">—</span>
-                  <span class="results-kpi-label">Proven Equivalent</span>
-                  <span class="results-kpi-sub">Matches real data closely</span>
+                  <span class="results-kpi-label">Equivalent (TOST)</span>
+                  <span class="results-kpi-sub">Within equivalence margin &plusmn;&delta;</span>
                 </div>
               </div>
             </div>
@@ -2617,7 +2650,7 @@
               <span class="kpi-subtext">Relative ratio &le; 0.25</span>
             </div>
             <div class="kpi-card kpi-equiv">
-              <span class="kpi-label">Proven Equivalent</span>
+              <span class="kpi-label">Equivalent (TOST)</span>
               <span class="kpi-value" id="histKpiEquiv" style="color: var(--status-equivalence-text);">—</span>
               <span class="kpi-subtext">Within equivalence margin (&plusmn;&delta;)</span>
             </div>
@@ -2680,7 +2713,7 @@
                   Global TVD shift: +0.0064 (Undetected by macro metrics)
                 </div>
                 <div style="font-size: 0.78rem; color: var(--text-subtle); margin-top: 8px;">
-                  ✓ Proves local detection succeeds where global metrics fail to flag localized deletion.
+                  ✓ Demonstrates local detection succeeds in this knockout case where global metrics fail to flag localized deletion.
                 </div>
               </div>
 
@@ -2701,7 +2734,7 @@
                   Global TVD shift: +0.4221 (Macro drift flagged)
                 </div>
                 <div style="font-size: 0.78rem; color: var(--text-subtle); margin-top: 8px;">
-                  ✓ Proves both local and global detectors reliably capture massive marginal defects.
+                  ✓ Demonstrates both local and global detectors capture this large marginal deletion case.
                 </div>
               </div>
             </div>

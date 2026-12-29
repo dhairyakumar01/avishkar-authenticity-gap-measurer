@@ -49,10 +49,63 @@ class DatasetProfile:
     categorical_columns: List[str]
     categorical_cardinality: Dict[str, int]
     literal_unknown_counts: Dict[str, int]
+    suspected_sentinel_missing_counts: Dict[str, Dict[str, int]] = field(default_factory=dict)
+    total_suspected_sentinel_cells: int = 0
+    ambiguous_sentinel_counts: Dict[str, Dict[str, int]] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert the profile report to a standard Python dictionary."""
         return asdict(self)
+
+
+# High-confidence textual missing-value sentinels (never includes valid words like "No", "F", "M", or numeric -1)
+HIGH_CONFIDENCE_SENTINELS = ("?", "??", "n/a", "na", "null", "none", "#n/a", "nan", ".")
+AMBIGUOUS_SENTINELS = ("-", "--", "unknown", "missing", "")
+
+
+def detect_sentinel_missing_values(
+    df: pd.DataFrame,
+    high_conf_tokens: tuple = HIGH_CONFIDENCE_SENTINELS,
+    ambiguous_tokens: tuple = AMBIGUOUS_SENTINELS,
+) -> tuple[Dict[str, Dict[str, int]], Dict[str, Dict[str, int]]]:
+    """Non-destructively detect textual missing-value sentinel markers in string/categorical columns.
+
+    Skips numeric and boolean dtypes so valid numbers (e.g., -1, 0) are never flagged.
+    Returns (high_confidence_counts, ambiguous_counts), each mapping column -> {token: count}.
+    """
+    high_conf_set = {t.lower() for t in high_conf_tokens}
+    ambig_set = {t.lower() for t in ambiguous_tokens}
+    high_out: Dict[str, Dict[str, int]] = {}
+    ambig_out: Dict[str, Dict[str, int]] = {}
+
+    for i, col in enumerate(df.columns):
+        series = df.iloc[:, i]
+        if pd.api.types.is_bool_dtype(series) or pd.api.types.is_numeric_dtype(series):
+            continue
+        if not (
+            pd.api.types.is_object_dtype(series)
+            or isinstance(series.dtype, pd.CategoricalDtype)
+            or pd.api.types.is_string_dtype(series)
+        ):
+            continue
+        non_null = series.dropna().astype(str).str.strip()
+        if non_null.empty:
+            continue
+        vc = non_null.value_counts()
+        col_high: Dict[str, int] = {}
+        col_ambig: Dict[str, int] = {}
+        for val, cnt in vc.items():
+            low = str(val).lower()
+            if low in high_conf_set:
+                col_high[str(val)] = int(col_high.get(str(val), 0) + int(cnt))
+            elif low in ambig_set:
+                col_ambig[str(val)] = int(col_ambig.get(str(val), 0) + int(cnt))
+        if col_high:
+            high_out[str(col)] = col_high
+        if col_ambig:
+            ambig_out[str(col)] = col_ambig
+
+    return high_out, ambig_out
 
 
 @dataclass
@@ -225,6 +278,9 @@ def profile_dataset(
             count = 0
         literal_unknown_counts[str(col)] = count
 
+    suspected_sentinels, ambiguous_sentinels = detect_sentinel_missing_values(df)
+    total_suspected = sum(sum(v.values()) for v in suspected_sentinels.values())
+
     return DatasetProfile(
         row_count=row_count,
         column_count=column_count,
@@ -236,6 +292,9 @@ def profile_dataset(
         categorical_columns=categorical_columns,
         categorical_cardinality=categorical_cardinality,
         literal_unknown_counts=literal_unknown_counts,
+        suspected_sentinel_missing_counts=suspected_sentinels,
+        total_suspected_sentinel_cells=int(total_suspected),
+        ambiguous_sentinel_counts=ambiguous_sentinels,
     )
 
 

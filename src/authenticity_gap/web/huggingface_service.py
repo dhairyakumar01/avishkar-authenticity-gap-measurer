@@ -22,8 +22,16 @@ CACHE_DIR.mkdir(parents=True, exist_ok=True)
 HF_API_BASE = "https://huggingface.co/api/datasets"
 HF_RESOLVE_BASE = "https://huggingface.co/datasets"
 
-# Strict safety constraints
-MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024  # 25 MB limit
+# Strict safety constraints (synchronized with AVISHKAR_MAX_UPLOAD_MB; default 15 MB for Free Tier)
+def get_max_download_bytes() -> int:
+    try:
+        mb = max(1, int(os.environ.get("AVISHKAR_MAX_UPLOAD_MB", "15")))
+    except ValueError:
+        mb = 15
+    return mb * 1024 * 1024
+
+
+MAX_DOWNLOAD_BYTES = get_max_download_bytes()
 REQUEST_TIMEOUT_SECONDS = 15
 MAX_RETRIES = 2
 RETRY_BACKOFF_SECONDS = 0.5
@@ -192,6 +200,7 @@ def inspect_repository_files(repo_id: str) -> Dict[str, Any]:
         raise HuggingFaceServiceError(f"Failed to inspect repository files: {str(e)}")
 
     tabular_files = []
+    max_download_bytes = get_max_download_bytes()
     for entry in tree_entries:
         if entry.get("type") != "file":
             continue
@@ -204,7 +213,7 @@ def inspect_repository_files(repo_id: str) -> Dict[str, Any]:
                 "filename": Path(path_str).name,
                 "extension": suffix,
                 "size_bytes": size_bytes,
-                "is_size_ok": (size_bytes <= MAX_DOWNLOAD_BYTES) if size_bytes is not None else True,
+                "is_size_ok": (size_bytes <= max_download_bytes) if size_bytes is not None else True,
             })
 
     return {
@@ -248,9 +257,11 @@ def retrieve_reference_dataset_file(
         chosen_file = csv_files[0] if csv_files else tabular_files[0]
 
     # Pre-check size if known
-    if chosen_file.get("size_bytes") and chosen_file["size_bytes"] > MAX_DOWNLOAD_BYTES:
+    max_download_bytes = get_max_download_bytes()
+    if chosen_file.get("size_bytes") and chosen_file["size_bytes"] > max_download_bytes:
         raise DatasetTooLargeError(
-            f"File '{chosen_file['filename']}' ({chosen_file['size_bytes'] / (1024*1024):.1f} MB) exceeds maximum allowed limit (25 MB)."
+            f"File '{chosen_file['filename']}' ({chosen_file['size_bytes'] / (1024*1024):.1f} MB) "
+            f"exceeds maximum allowed limit ({max_download_bytes // (1024*1024)} MB)."
         )
 
     target_path = chosen_file["path"]
@@ -267,9 +278,9 @@ def retrieve_reference_dataset_file(
             for chunk in r.iter_content(chunk_size=65536):
                 if chunk:
                     downloaded_bytes += len(chunk)
-                    if downloaded_bytes > MAX_DOWNLOAD_BYTES:
+                    if downloaded_bytes > max_download_bytes:
                         raise DatasetTooLargeError(
-                            f"Download terminated: file size exceeded {MAX_DOWNLOAD_BYTES // (1024*1024)} MB limit."
+                            f"Download terminated: file size exceeded {max_download_bytes // (1024*1024)} MB limit."
                         )
                     content_chunks.append(chunk)
 

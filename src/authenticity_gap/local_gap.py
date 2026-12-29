@@ -1745,15 +1745,62 @@ def extract_local_reality_coverage_findings(
     """
     if isinstance(report_dict_or_obj, LocalGapReport):
         raw_results = report_dict_or_obj.subgroup_results
+        raw_summary_tbl = dict(report_dict_or_obj.summary_table or {})
         ref_total = report_dict_or_obj.reference_row_count or (len(real_df) if real_df is not None else 1)
         synth_total = report_dict_or_obj.synthetic_row_count or (len(synth_df) if synth_df is not None else 1)
         is_report_obj = True
     else:
         rep = report_dict_or_obj
         raw_results = rep.get("subgroup_results", [])
+        raw_summary_tbl = dict(rep.get("summary_table") or {})
         ref_total = rep.get("reference_row_count") or (len(real_df) if real_df is not None else (max([int(item.get("reference_count", 0)) for item in raw_results] or [1])))
         synth_total = rep.get("synthetic_row_count") or (len(synth_df) if synth_df is not None else (max([int(item.get("synthetic_count", 0)) for item in raw_results] or [1])))
         is_report_obj = False
+
+    def _status_count(key: str) -> int:
+        if raw_summary_tbl and key in raw_summary_tbl:
+            return int(raw_summary_tbl.get(key) or 0)
+        return sum(
+            1 for it in raw_results
+            if (it.status if is_report_obj else it.get("status")) == key
+        )
+
+    summary_counts = {
+        "total_candidates": int(
+            (report_dict_or_obj.total_candidates_mined if is_report_obj else report_dict_or_obj.get("total_candidates_mined"))
+            or len(raw_results)
+        ),
+        # Formal inferential findings (BH-FDR / TOST controlled)
+        "confirmed_missing": _status_count("statistically_supported_missing"),
+        "confirmed_underrepresented": _status_count("statistically_supported_underrepresented"),
+        "confirmed_overrepresented": _status_count("statistically_supported_overrepresented"),
+        "confirmed_novel": _status_count("statistically_supported_novel"),
+        "confirmed_divergence": _status_count("statistically_supported_divergence"),
+        "confirmed_equivalence": _status_count("statistically_supported_equivalence"),
+        "indeterminate_evidence": _status_count("indeterminate_evidence"),
+        # Descriptive / unconfirmed findings (never combined with confirmed defects)
+        "descriptive_gap_unconfirmed": _status_count("descriptive_gap_unconfirmed"),
+        "descriptively_missing_unconfirmed": _status_count("descriptively_missing_unconfirmed"),
+        "descriptively_missing_low_support": _status_count("descriptively_missing_low_support"),
+        "descriptively_novel_low_support": _status_count("descriptively_novel_low_support"),
+        "descriptive_reporting_only": _status_count("descriptive_reporting_only"),
+        "unsupported_sample_size": _status_count("unsupported_sample_size"),
+    }
+    confirmed_defects_total = (
+        summary_counts["confirmed_missing"]
+        + summary_counts["confirmed_underrepresented"]
+        + summary_counts["confirmed_overrepresented"]
+        + summary_counts["confirmed_novel"]
+        + summary_counts["confirmed_divergence"]
+    )
+    descriptive_unconfirmed_total = (
+        summary_counts["descriptive_gap_unconfirmed"]
+        + summary_counts["descriptively_missing_unconfirmed"]
+        + summary_counts["descriptively_missing_low_support"]
+        + summary_counts["descriptively_novel_low_support"]
+    )
+    summary_counts["confirmed_defects_total"] = confirmed_defects_total
+    summary_counts["descriptive_unconfirmed_total"] = descriptive_unconfirmed_total
 
     total_regions_examined = len(raw_results)
 
@@ -2021,20 +2068,52 @@ def extract_local_reality_coverage_findings(
     # -------------------------------------------------------------------------
     # Key Takeaway Text
     # -------------------------------------------------------------------------
+    if confirmed_defects_total > 0:
+        banner_headline = (
+            f"{confirmed_defects_total:,} confirmed defect(s) · {regions_flagged_count} descriptive card(s) shown"
+        )
+    elif descriptive_unconfirmed_total > 0:
+        banner_headline = (
+            f"0 confirmed defects · {descriptive_unconfirmed_total:,} unconfirmed descriptive gap(s)"
+        )
+    else:
+        banner_headline = "0 confirmed defects detected"
+
+    banner_subtitle = (
+        f"Inferential (FDR-controlled): {summary_counts['confirmed_missing']} missing, "
+        f"{summary_counts['confirmed_underrepresented']} underrepresented, "
+        f"{summary_counts['confirmed_overrepresented']} overrepresented, "
+        f"{summary_counts['confirmed_novel']} novel, "
+        f"{summary_counts['confirmed_divergence']} divergent, "
+        f"{summary_counts['confirmed_equivalence']:,} equivalent. "
+        f"Descriptive/unconfirmed (separate): {descriptive_unconfirmed_total:,} unconfirmed gap(s), "
+        f"{summary_counts['indeterminate_evidence']:,} indeterminate, "
+        f"{summary_counts['unsupported_sample_size']:,} unsupported."
+    )
+
     key_takeaway = (
-        f"These {regions_flagged_count} groups are underrepresented in the synthetic data compared to the real data. "
-        f"The largest gap is seen in {largest_group_name.lower()} ({largest_gap_val:.1f} percentage points). "
-        "Further investigation is recommended to understand whether these gaps affect your intended use of the data."
+        f"Formal inferential testing confirmed {confirmed_defects_total:,} defect(s) "
+        f"({summary_counts['confirmed_missing']} missing, {summary_counts['confirmed_underrepresented']} underrepresented, "
+        f"{summary_counts['confirmed_overrepresented']} overrepresented, {summary_counts['confirmed_divergence']} divergent) "
+        f"and {summary_counts['confirmed_equivalence']:,} equivalent subgroup(s). "
+        f"Separately, {descriptive_unconfirmed_total:,} unconfirmed descriptive gap(s) lack formal confirmation. "
+        f"The largest displayed descriptive underrepresentation card is {largest_group_name.lower()} ({largest_gap_val:.1f} pp)."
+        if largest_group_name
+        else f"Formal inferential testing confirmed {confirmed_defects_total:,} defect(s) and {summary_counts['confirmed_equivalence']:,} equivalent subgroup(s)."
     )
 
     return {
         "summary_banner": {
-            "headline": f"{regions_flagged_count} regions need attention",
-            "subtitle": f"Out of {total_regions_examined} regions examined, {regions_flagged_count} showed lower representation in the synthetic data.",
+            "headline": banner_headline,
+            "subtitle": banner_subtitle,
             "total_regions_examined": total_regions_examined,
             "regions_not_flagged": regions_not_flagged_count,
             "regions_flagged": regions_flagged_count,
+            "confirmed_defects_count": confirmed_defects_total,
+            "descriptive_unconfirmed_count": descriptive_unconfirmed_total,
+            "summary_counts": summary_counts,
         },
+        "summary_counts": summary_counts,
         "flagged_cards": flagged_cards,
         "visualizations": {
             "representation_gap": chart1_data,

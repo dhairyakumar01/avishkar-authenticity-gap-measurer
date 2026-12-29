@@ -10,7 +10,9 @@ import json
 import math
 import os
 import re
+import threading
 import uuid
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -83,12 +85,328 @@ def configure_history_dir(history_dir: Optional[Path] = None) -> Path:
 if not os.environ.get("AVISHKAR_HISTORY_DIR", "").strip():
     DEFAULT_HISTORY_DIR.mkdir(parents=True, exist_ok=True)
 
-# Maximum upload file size in bytes (25 MB)
-MAX_UPLOAD_SIZE_BYTES = 25 * 1024 * 1024
+# Dynamic upload & memory admission limits (configurable via env vars; Free Tier safe defaults)
+def get_max_upload_bytes() -> int:
+    try:
+        mb = max(1, int(os.environ.get("AVISHKAR_MAX_UPLOAD_MB", "15")))
+    except ValueError:
+        mb = 15
+    return mb * 1024 * 1024
+
+
+def get_max_total_upload_bytes() -> int:
+    per_file_mb = get_max_upload_bytes() // (1024 * 1024)
+    try:
+        mb = max(per_file_mb, int(os.environ.get("AVISHKAR_MAX_TOTAL_UPLOAD_MB", "24")))
+    except ValueError:
+        mb = max(per_file_mb, 24)
+    return mb * 1024 * 1024
+
+
+def get_max_estimated_ram_bytes() -> int:
+    try:
+        mb = max(32, int(os.environ.get("AVISHKAR_MAX_ESTIMATED_RAM_MB", "180")))
+    except ValueError:
+        mb = 180
+    return mb * 1024 * 1024
+
+
+def get_max_loaded_sessions() -> int:
+    try:
+        return max(1, int(os.environ.get("AVISHKAR_MAX_LOADED_SESSIONS", "2")))
+    except ValueError:
+        return 2
+
+
+def _estimate_df_ram_bytes(df: Optional[pd.DataFrame]) -> int:
+    if df is None:
+        return 0
+    try:
+        return int(df.memory_usage(deep=True).sum())
+    except Exception:
+        return int(df.shape[0] * max(1, df.shape[1]) * 16)
+
+
+def _has_persisted_files(session_id: str) -> bool:
+    sess_dir = _resolve_session_dir(session_id)
+    if sess_dir is None:
+        return False
+    return (sess_dir / "session.json").exists() and (sess_dir / "real.csv").exists() and (sess_dir / "synth.csv").exists()
+
+
+def _evict_lru_session_dataframes(protect_ids: Optional[set] = None) -> List[str]:
+    """Thread-safe eviction of ONLY in-memory DataFrames from LRU non-active, non-running,
+    non-pinned, disk-persisted sessions.
+
+    Never deletes session metadata or disk files, and never evicts `benchmark`, the active session,
+    any `RUNNING` session, any pinned in-flight session, or any ID in `protect_ids`.
+    NOTE: This bounds RAM usage only — it does NOT provide persistence across ephemeral container restarts.
+    """
+    import gc as _gc
+
+    max_loaded = get_max_loaded_sessions()
+    evicted: List[str] = []
+
+    with _SESSION_LOCK:
+        protected = set(protect_ids or set())
+        protected.add("benchmark")
+        active = get_active_session_id()
+        if active:
+            protected.add(active)
+        for psid, count in _SESSION_PINS.items():
+            if count > 0:
+                protected.add(psid)
+
+        loaded_custom = []
+        for sid, s in list(_AUDIT_SESSIONS.items()):
+            if s.get("type") == "benchmark":
+                continue
+            has_df = any(s.get(k) is not None for k in ("real_df", "synth_df", "harmonized_real_df", "harmonized_synth_df"))
+            if has_df:
+                loaded_custom.append((float(s.get("_last_accessed") or 0.0), sid))
+
+        if len(loaded_custom) <= max_loaded:
+            return []
+
+        loaded_custom.sort(key=lambda pair: pair[0])  # oldest first
+        remaining = len(loaded_custom)
+        for _ts, sid in loaded_custom:
+            if remaining <= max_loaded:
+                break
+            if sid in protected:
+                continue
+            s = _AUDIT_SESSIONS.get(sid)
+            if not s or str(s.get("lifecycle_state") or "").upper() == "RUNNING":
+                continue
+            if not _has_persisted_files(sid):
+                continue
+            s["real_row_count"] = len(s["real_df"]) if s.get("real_df") is not None else s.get("real_row_count")
+            s["synth_row_count"] = len(s["synth_df"]) if s.get("synth_df") is not None else s.get("synth_row_count")
+            s["real_df"] = None
+            s["synth_df"] = None
+            s["harmonized_real_df"] = None
+            s["harmonized_synth_df"] = None
+            s.pop("_cached_flattened_local_gaps", None)
+            s["_evicted_from_ram"] = True
+            evicted.append(sid)
+            remaining -= 1
+
+    # Run GC outside the lock so concurrent threads are not blocked
+    if evicted:
+        _gc.collect()
+    return evicted
+
+
+# Backward-compatible constant alias reflecting default 15 MB Free Tier cap
+MAX_UPLOAD_SIZE_BYTES = get_max_upload_bytes()
 
 # Session store: session_id -> AuditSession dictionary
 _AUDIT_SESSIONS: Dict[str, Dict[str, Any]] = {}
 _ACTIVE_SESSION_ID: Optional[str] = None
+_SESSION_LOCK = threading.RLock()
+_SESSION_PINS: Dict[str, int] = {}
+_RELOAD_LOCKS: Dict[str, threading.Lock] = {}
+
+
+def _acquire_pin(sid: str) -> None:
+    with _SESSION_LOCK:
+        _SESSION_PINS[sid] = _SESSION_PINS.get(sid, 0) + 1
+
+
+def _release_pin(sid: str) -> None:
+    with _SESSION_LOCK:
+        rem = _SESSION_PINS.get(sid, 1) - 1
+        if rem <= 0:
+            _SESSION_PINS.pop(sid, None)
+        else:
+            _SESSION_PINS[sid] = rem
+
+
+def _get_reload_lock(sid: str) -> threading.Lock:
+    with _SESSION_LOCK:
+        lk = _RELOAD_LOCKS.get(sid)
+        if lk is None:
+            lk = threading.Lock()
+            _RELOAD_LOCKS[sid] = lk
+        return lk
+
+
+@contextmanager
+def pin_session(session_id: Optional[str]):
+    """Pin a session in RAM for the duration of an in-flight request (exception-safe)."""
+    if not session_id:
+        yield
+        return
+    sid = str(session_id).strip()
+    _acquire_pin(sid)
+    try:
+        yield
+    finally:
+        _release_pin(sid)
+
+
+def _apply_sentinel_tokens_only(
+    real_df: pd.DataFrame,
+    synth_df: pd.DataFrame,
+    sentinel_tokens: Optional[List[str]],
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Return working copies with only sentinel_tokens replaced by NaN (preserves column names & dtypes).
+
+    Used for validation so Case 14 reflects resolved sentinel state without double-applying
+    column_mapping, excluded_columns, or type_conversions before validation checks run.
+    """
+    clean_tokens = [str(t).strip().lower() for t in (sentinel_tokens or []) if str(t).strip()]
+    if not clean_tokens:
+        return real_df, synth_df
+    token_set = set(clean_tokens)
+    real_w = real_df.copy()
+    synth_w = synth_df.copy()
+    for df_w in (real_w, synth_w):
+        for col in df_w.columns:
+            s = df_w[col]
+            if pd.api.types.is_numeric_dtype(s) or pd.api.types.is_bool_dtype(s):
+                continue
+            mask = s.notna() & s.astype(str).str.strip().str.lower().isin(token_set)
+            if mask.any():
+                df_w.loc[mask, col] = np.nan
+    return real_w, synth_w
+
+
+def _evaluate_session_validation(
+    session: Dict[str, Any],
+    target_column: Optional[str] = None,
+    real_profile: Optional[Any] = None,
+    synth_profile: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Evaluate 15-case validation consistently respecting opt-in sentinel_tokens without mutating raw DataFrames."""
+    val_real, val_synth = _apply_sentinel_tokens_only(
+        session["real_df"],
+        session["synth_df"],
+        session.get("sentinel_tokens"),
+    )
+    eff_target = target_column if target_column is not None else (session.get("config") or {}).get("target_column")
+    return validation_service.evaluate_dataset_validation(
+        session_id=session["id"],
+        real_df=val_real,
+        synth_df=val_synth,
+        dataset_version=session.get("dataset_version", 1),
+        domain=session.get("domain", "General"),
+        source_info=session.get("source_info"),
+        column_mapping=session.get("column_mapping"),
+        excluded_columns=session.get("excluded_columns"),
+        type_conversions=session.get("type_conversions"),
+        reference_metadata=session.get("reference_metadata"),
+        target_column=eff_target,
+        real_profile=real_profile,
+        synth_profile=synth_profile,
+    )
+
+
+def _build_resolved_details(
+    session: Dict[str, Any],
+    real_df: pd.DataFrame,
+    synth_df: pd.DataFrame,
+    real_prof: Any,
+    synth_prof: Any,
+) -> Dict[str, Any]:
+    """Build API payload details returned after resolve_sentinels / resolve_header_row without scratch session state."""
+    return {
+        "sentinel_tokens": list(session.get("sentinel_tokens", [])),
+        "schema_comparison": list(session.get("schema_comparison", [])),
+        "real_profile": _format_profile_dict(real_df, real_prof),
+        "synth_profile": _format_profile_dict(synth_df, synth_prof),
+        "real_meta": {
+            "filename": session.get("real_filename", "real.csv"),
+            "rows": len(real_df),
+            "columns": len(real_df.columns),
+            "explicit_nulls": sum(real_prof.explicit_missing_value_counts.values()),
+            "duplicates": real_prof.duplicate_row_count,
+        },
+        "synth_meta": {
+            "filename": session.get("synth_filename", "synth.csv"),
+            "rows": len(synth_df),
+            "columns": len(synth_df.columns),
+            "explicit_nulls": sum(synth_prof.explicit_missing_value_counts.values()),
+            "duplicates": synth_prof.duplicate_row_count,
+        },
+        "real_preview": clean_df_preview(real_df, 5),
+        "synth_preview": clean_df_preview(synth_df, 5),
+    }
+
+
+def _build_schema_comparison(real_df: pd.DataFrame, synth_df: pd.DataFrame) -> List[Dict[str, Any]]:
+    """Build unified dtype-family-aware schema comparison rows for the Step 3 UI table."""
+    from authenticity_gap.data_preparation import _classify_type_family
+
+    rows: List[Dict[str, Any]] = []
+    all_cols = sorted(list(set(real_df.columns).union(set(synth_df.columns))))
+    for col in all_cols:
+        in_real = col in real_df.columns
+        in_synth = col in synth_df.columns
+        r_type = str(real_df[col].dtype) if in_real else "—"
+        s_type = str(synth_df[col].dtype) if in_synth else "—"
+        if in_real and in_synth:
+            if r_type == s_type:
+                status = "MATCH"
+                norm_status = "match"
+            elif _classify_type_family(real_df[col].dtype) == _classify_type_family(synth_df[col].dtype):
+                status = "MATCH"
+                norm_status = "numeric_compatible" if _classify_type_family(real_df[col].dtype) == "numeric" else "match"
+            else:
+                status = "MISMATCH"
+                norm_status = "type_mismatch"
+        elif in_real:
+            status = "MISMATCH"
+            norm_status = "missing_in_synth"
+        else:
+            status = "MISMATCH"
+            norm_status = "extra_in_synth"
+
+        rows.append({
+            "column": col,
+            "real_column": col if in_real else "—",
+            "real_type": r_type,
+            "synth_type": s_type,
+            "synthetic_type": s_type,
+            "status": status,
+            "norm_status": norm_status,
+        })
+    return rows
+
+
+def _format_profile_dict(df: pd.DataFrame, prof: Any) -> Dict[str, Any]:
+    """Serialize a DatasetProfile into the canonical API dictionary expected by the UI."""
+    exp_nulls = sum(prof.explicit_missing_value_counts.values())
+    return {
+        "row_count": len(df),
+        "rows": len(df),
+        "column_count": len(df.columns),
+        "columns": len(df.columns),
+        "total_missing_cells": exp_nulls,
+        "explicit_nulls": exp_nulls,
+        "columns_with_missing": [c for c, v in prof.explicit_missing_value_counts.items() if v > 0],
+        "suspected_sentinel_cells": prof.total_suspected_sentinel_cells,
+        "suspected_sentinel_counts": prof.suspected_sentinel_missing_counts,
+        "duplicate_row_count": prof.duplicate_row_count,
+        "duplicate_rows": prof.duplicate_row_count,
+        "duplicates": prof.duplicate_row_count,
+        "inferred_types": prof.inferred_data_types,
+    }
+
+
+def _prune_stale_transforms(session: Dict[str, Any]) -> None:
+    """Drop mappings/exclusions/conversions referencing columns that no longer exist after schema replacement."""
+    r_cols = set(session["real_df"].columns) if session.get("real_df") is not None else set()
+    s_cols = set(session["synth_df"].columns) if session.get("synth_df") is not None else set()
+    if session.get("column_mapping"):
+        session["column_mapping"] = {
+            src: tgt for src, tgt in session["column_mapping"].items()
+            if src in s_cols and tgt in r_cols
+        }
+    if session.get("excluded_columns"):
+        session["excluded_columns"] = [c for c in session["excluded_columns"] if c in r_cols or c in s_cols]
+    if session.get("type_conversions"):
+        session["type_conversions"] = {c: t for c, t in session["type_conversions"].items() if c in s_cols}
 
 
 def init_benchmark_session() -> None:
@@ -333,6 +651,8 @@ def persist_audit_session(session_id: str, overwrite_csvs: bool = False) -> None
             session["real_df"].to_csv(real_path, sep=";", index=False)
         except Exception as e:
             print(f"Warning: failed to persist real_df for {session_id}: {e}")
+    if real_path.exists():
+        session["real_csv_path"] = str(real_path)
 
     synth_path = sess_dir / "synth.csv"
     if session.get("synth_df") is not None and (overwrite_csvs or not synth_path.exists()):
@@ -340,6 +660,8 @@ def persist_audit_session(session_id: str, overwrite_csvs: bool = False) -> None
             session["synth_df"].to_csv(synth_path, sep=";", index=False)
         except Exception as e:
             print(f"Warning: failed to persist synth_df for {session_id}: {e}")
+    if synth_path.exists():
+        session["synth_csv_path"] = str(synth_path)
 
     harm_real_path = sess_dir / "harmonized_real.csv"
     if session.get("harmonized_real_df") is not None and (overwrite_csvs or not harm_real_path.exists()):
@@ -347,6 +669,8 @@ def persist_audit_session(session_id: str, overwrite_csvs: bool = False) -> None
             session["harmonized_real_df"].to_csv(harm_real_path, sep=";", index=False)
         except Exception as e:
             print(f"Warning: failed to persist harmonized_real_df for {session_id}: {e}")
+    if harm_real_path.exists():
+        session["harmonized_real_csv_path"] = str(harm_real_path)
 
     harm_synth_path = sess_dir / "harmonized_synth.csv"
     if session.get("harmonized_synth_df") is not None and (overwrite_csvs or not harm_synth_path.exists()):
@@ -354,6 +678,8 @@ def persist_audit_session(session_id: str, overwrite_csvs: bool = False) -> None
             session["harmonized_synth_df"].to_csv(harm_synth_path, sep=";", index=False)
         except Exception as e:
             print(f"Warning: failed to persist harmonized_synth_df for {session_id}: {e}")
+    if harm_synth_path.exists():
+        session["harmonized_synth_csv_path"] = str(harm_synth_path)
 
     serializable_data = {
         "id": session.get("id"),
@@ -372,14 +698,19 @@ def persist_audit_session(session_id: str, overwrite_csvs: bool = False) -> None
         "column_mapping": session.get("column_mapping", {}),
         "excluded_columns": session.get("excluded_columns", []),
         "type_conversions": session.get("type_conversions", {}),
+        "sentinel_tokens": session.get("sentinel_tokens", []),
+        "real_row_count": len(session["real_df"]) if session.get("real_df") is not None else int(session.get("real_row_count") or 0),
+        "synth_row_count": len(session["synth_df"]) if session.get("synth_df") is not None else int(session.get("synth_row_count") or 0),
         "transformation_audit_log": session.get("transformation_audit_log", []),
         "validation_report": session.get("validation_report"),
+        "schema_comparison": session.get("schema_comparison", []),
         "config": session.get("config", {}),
         "primary_report": session.get("primary_report"),
         "global_fidelity_cache": session.get("global_fidelity_cache"),
         "local_reality_coverage_cache": session.get("local_reality_coverage_cache"),
         "gap_quantification_cache": session.get("gap_quantification_cache"),
         "utility_results": session.get("utility_results"),
+        "duration_seconds": session.get("duration_seconds"),
         "error_message": session.get("error_message"),
     }
 
@@ -431,16 +762,20 @@ def _load_single_session_from_disk(item: Path) -> Optional[str]:
             "column_mapping": data.get("column_mapping", {}),
             "excluded_columns": data.get("excluded_columns", []),
             "type_conversions": data.get("type_conversions", {}),
+            "sentinel_tokens": data.get("sentinel_tokens", []),
+            "real_row_count": data.get("real_row_count"),
+            "synth_row_count": data.get("synth_row_count"),
             "validation_report": data.get("validation_report"),
             "real_profile": data.get("real_profile"),
             "synth_profile": data.get("synth_profile"),
             "compatibility": data.get("compatibility"),
-            "schema_comparison": [],
+            "schema_comparison": data.get("schema_comparison") or [],
             "primary_report": data.get("primary_report"),
             "global_fidelity_cache": data.get("global_fidelity_cache"),
             "local_reality_coverage_cache": data.get("local_reality_coverage_cache"),
             "gap_quantification_cache": data.get("gap_quantification_cache"),
             "utility_results": data.get("utility_results"),
+            "duration_seconds": data.get("duration_seconds"),
             "error_message": data.get("error_message"),
             "config": data.get("config", {}),
         }
@@ -489,34 +824,155 @@ def set_active_session_id(session_id: Optional[str]) -> bool:
     return False
 
 
+def _extract_report_kpis(rep: Dict[str, Any]) -> Dict[str, int]:
+    """Compute consistent formal inferential and descriptive KPIs from a Module 2-3 report."""
+    sum_tbl = rep.get("summary_table")
+    subgroups = rep.get("subgroup_results", []) or []
+
+    def _cnt(key: str) -> int:
+        if sum_tbl and key in sum_tbl:
+            return int(sum_tbl.get(key) or 0)
+        return sum(1 for sub in subgroups if sub.get("status") == key)
+
+    missing_v = _cnt("statistically_supported_missing")
+    under_v = _cnt("statistically_supported_underrepresented")
+    over_v = _cnt("statistically_supported_overrepresented")
+    novel_v = _cnt("statistically_supported_novel")
+    div_v = _cnt("statistically_supported_divergence")
+    equiv_v = _cnt("statistically_supported_equivalence")
+    indet_v = _cnt("indeterminate_evidence")
+    unsup_v = (
+        int(sum_tbl.get("unsupported_sample_size") or 0)
+        if sum_tbl and "unsupported_sample_size" in sum_tbl
+        else sum(1 for sub in subgroups if "unsupported" in str(sub.get("status") or ""))
+    )
+    desc_gap_v = _cnt("descriptive_gap_unconfirmed")
+    desc_miss_unconf_v = _cnt("descriptively_missing_unconfirmed")
+    desc_miss_low_v = _cnt("descriptively_missing_low_support")
+    desc_novel_low_v = _cnt("descriptively_novel_low_support")
+    desc_unconf_total = desc_gap_v + desc_miss_unconf_v + desc_miss_low_v + desc_novel_low_v
+    desc_only_v = _cnt("descriptive_reporting_only")
+    confirmed_defects_v = missing_v + under_v + over_v + novel_v + div_v
+    total_v = int(rep.get("total_candidates_mined") or len(subgroups))
+
+    return {
+        "missing": missing_v,
+        "underrepresented": under_v,
+        "equivalent": equiv_v,
+        "total": total_v,
+        "missing_count": missing_v,
+        "statistically_supported_missing": missing_v,
+        "underrepresented_count": under_v,
+        "statistically_supported_underrepresented": under_v,
+        "overrepresented_count": over_v,
+        "statistically_supported_overrepresented": over_v,
+        "novel_count": novel_v,
+        "statistically_supported_novel": novel_v,
+        "divergence_count": div_v,
+        "statistically_supported_divergence": div_v,
+        "equivalence_count": equiv_v,
+        "statistically_supported_equivalence": equiv_v,
+        "indeterminate_count": indet_v,
+        "unsupported_count": unsup_v,
+        "descriptive_gap_unconfirmed": desc_gap_v,
+        "descriptive_unconfirmed_count": desc_unconf_total,
+        "descriptive_reporting_only": desc_only_v,
+        "confirmed_defects_count": confirmed_defects_v,
+        "total_candidates": total_v,
+    }
+
+
+def get_target_column_info(session_id: Optional[str], column: str) -> Dict[str, Any]:
+    """Inspect a candidate Module 4 target column and report binary classes and positive-label requirement."""
+    session = get_session(session_id)
+    if not session:
+        raise ValueError(f"Session '{session_id}' not found.")
+    col = str(column or "").strip()
+    if not col:
+        return {
+            "column": "",
+            "n_unique": 0,
+            "is_binary": False,
+            "classes": [],
+            "needs_explicit_positive_label": False,
+            "default_positive_label": None,
+            "reason": "No target column selected.",
+        }
+
+    # Apply harmonization on demand so normalized sentinels (e.g. '?') are respected
+    real_df = session.get("harmonized_real_df")
+    if real_df is None:
+        if session.get("real_df") is not None and session.get("synth_df") is not None:
+            try:
+                real_df, _ = apply_harmonization(session)
+            except Exception:
+                real_df = session.get("real_df")
+        else:
+            real_df = session.get("real_df")
+
+    if real_df is None or col not in real_df.columns:
+        return {
+            "column": col,
+            "n_unique": 0,
+            "is_binary": False,
+            "classes": [],
+            "needs_explicit_positive_label": False,
+            "default_positive_label": None,
+            "reason": f"Column '{col}' not found in reference dataset.",
+        }
+
+    y_non_null = real_df[col].dropna()
+    unique_vals = sorted(list(pd.Series(y_non_null).unique()), key=lambda x: str(x))
+    n_unique = len(unique_vals)
+    classes_preview = [str(v) for v in unique_vals[:20]]
+    is_binary = n_unique == 2
+    default_pos: Optional[str] = None
+    needs_explicit = False
+    reason: Optional[str] = None
+
+    if is_binary:
+        try:
+            chosen, _note = _select_positive_label(y_non_null, explicit_label=None)
+            default_pos = str(chosen)
+            needs_explicit = False
+        except ValueError as err:
+            needs_explicit = True
+            reason = str(err)
+    elif n_unique < 2:
+        reason = f"Column '{col}' has fewer than 2 non-null classes ({n_unique})."
+    else:
+        reason = f"Column '{col}' has {n_unique} distinct classes; Module 4 currently supports binary classification only."
+
+    return {
+        "column": col,
+        "n_unique": n_unique,
+        "is_binary": is_binary,
+        "classes": classes_preview,
+        "needs_explicit_positive_label": needs_explicit,
+        "default_positive_label": default_pos,
+        "reason": reason,
+    }
+
+
 def get_audit_sessions_list() -> List[Dict[str, Any]]:
     """Return catalog of available benchmark and custom audit sessions for History view."""
     sessions = []
     active_id = get_active_session_id()
     for sid, s in _AUDIT_SESSIONS.items():
-        real_rows = len(s["real_df"]) if s.get("real_df") is not None else 0
-        synth_rows = len(s["synth_df"]) if s.get("synth_df") is not None else 0
+        real_rows = (
+            len(s["real_df"])
+            if s.get("real_df") is not None
+            else int(s.get("real_row_count") or 0)
+        )
+        synth_rows = (
+            len(s["synth_df"])
+            if s.get("synth_df") is not None
+            else int(s.get("synth_row_count") or 0)
+        )
 
         kpis = None
         if s.get("status") == "completed" and s.get("primary_report"):
-            rep = s["primary_report"]
-            sum_tbl = rep.get("summary_table")
-            if sum_tbl:
-                kpis = {
-                    "missing": sum_tbl.get("statistically_supported_missing", 0),
-                    "underrepresented": sum_tbl.get("statistically_supported_underrepresented", 0),
-                    "equivalent": sum_tbl.get("statistically_supported_equivalence", 0),
-                    "total": rep.get("total_candidates_mined") or len(rep.get("subgroup_results", [])),
-                }
-            else:
-                subgroups = rep.get("subgroup_results", [])
-                statuses = [sub.get("status") for sub in subgroups]
-                kpis = {
-                    "missing": statuses.count("statistically_supported_missing"),
-                    "underrepresented": statuses.count("statistically_supported_underrepresented"),
-                    "equivalent": statuses.count("statistically_supported_equivalence"),
-                    "total": len(subgroups),
-                }
+            kpis = _extract_report_kpis(s["primary_report"])
 
         sessions.append({
             "id": sid,
@@ -539,10 +995,27 @@ def get_audit_sessions_list() -> List[Dict[str, Any]]:
     return sessions
 
 
+def _read_csv_flexible(path_str: str) -> Optional[pd.DataFrame]:
+    try:
+        return pd.read_csv(path_str, sep=";")
+    except Exception:
+        try:
+            return pd.read_csv(path_str)
+        except Exception:
+            return None
+
+
 def get_session(session_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """
     Retrieve session by explicit ID, or fallback to active session.
     NEVER silently falls back to benchmark if no session is active.
+
+    Locking contract (FIN-06):
+    - Global `_SESSION_LOCK` is held only briefly for dictionary metadata reads/writes.
+    - Disk CSV reads and `apply_harmonization` run outside `_SESSION_LOCK` under a
+      per-session reload lock while the session is pinned against LRU eviction.
+    - Loaded DataFrames are installed only into slots that are still `None`, so stale
+      disk reads can never overwrite concurrent mutations.
     """
     if session_id is not None and str(session_id).strip() != "":
         sid = str(session_id).strip()
@@ -552,59 +1025,128 @@ def get_session(session_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     if not sid:
         return None
 
-    if sid not in _AUDIT_SESSIONS:
-        # Check if session exists on disk and load on demand (reject traversal IDs)
-        sess_dir = _resolve_session_dir(sid)
-        if sess_dir is not None and sess_dir.is_dir() and (sess_dir / "session.json").exists():
-            _load_single_session_from_disk(sess_dir)
+    import time as _t_acc
 
-    if sid not in _AUDIT_SESSIONS:
-        return None
+    # 1. Ensure metadata exists on disk -> memory and check if any reload is needed
+    with _SESSION_LOCK:
+        if sid not in _AUDIT_SESSIONS:
+            sess_dir = _resolve_session_dir(sid)
+            if sess_dir is not None and sess_dir.is_dir() and (sess_dir / "session.json").exists():
+                _load_single_session_from_disk(sess_dir)
 
-    sess = _AUDIT_SESSIONS[sid]
-    if sess.get("real_df") is None and sess.get("real_csv_path"):
-        try:
-            sess["real_df"] = pd.read_csv(sess["real_csv_path"], sep=";")
-        except Exception:
-            try:
-                sess["real_df"] = pd.read_csv(sess["real_csv_path"])
-            except Exception:
-                pass
-    if sess.get("synth_df") is None and sess.get("synth_csv_path"):
-        try:
-            sess["synth_df"] = pd.read_csv(sess["synth_csv_path"], sep=";")
-        except Exception:
-            try:
-                sess["synth_df"] = pd.read_csv(sess["synth_csv_path"])
-            except Exception:
-                pass
+        if sid not in _AUDIT_SESSIONS:
+            return None
 
-    if sess.get("harmonized_real_df") is None and sess.get("harmonized_real_csv_path"):
-        try:
-            sess["harmonized_real_df"] = pd.read_csv(sess["harmonized_real_csv_path"], sep=";")
-        except Exception:
-            try:
-                sess["harmonized_real_df"] = pd.read_csv(sess["harmonized_real_csv_path"])
-            except Exception:
-                pass
+        sess = _AUDIT_SESSIONS[sid]
+        sess["_last_accessed"] = _t_acc.monotonic()
+        need_reload = any(
+            sess.get(df_k) is None and sess.get(path_k)
+            for df_k, path_k in (
+                ("real_df", "real_csv_path"),
+                ("synth_df", "synth_csv_path"),
+                ("harmonized_real_df", "harmonized_real_csv_path"),
+                ("harmonized_synth_df", "harmonized_synth_csv_path"),
+            )
+        )
+        need_harm = (
+            (sess.get("harmonized_real_df") is None or sess.get("harmonized_synth_df") is None)
+            and sess.get("real_df") is not None
+            and sess.get("synth_df") is not None
+        )
+        need_schema = (
+            not sess.get("schema_comparison")
+            and sess.get("real_df") is not None
+            and sess.get("synth_df") is not None
+            and sess.get("type") != "benchmark"
+        )
 
-    if sess.get("harmonized_synth_df") is None and sess.get("harmonized_synth_csv_path"):
-        try:
-            sess["harmonized_synth_df"] = pd.read_csv(sess["harmonized_synth_csv_path"], sep=";")
-        except Exception:
-            try:
-                sess["harmonized_synth_df"] = pd.read_csv(sess["harmonized_synth_csv_path"])
-            except Exception:
-                pass
+    # Fast path: everything already in RAM
+    if not need_reload and not need_harm and not need_schema:
+        _evict_lru_session_dataframes(protect_ids={sid})
+        return sess
 
-    # If harmonized DataFrames are missing but raw DataFrames exist, generate them
-    if (sess.get("harmonized_real_df") is None or sess.get("harmonized_synth_df") is None) and sess.get("real_df") is not None and sess.get("synth_df") is not None:
-        try:
-            apply_harmonization(sess)
-        except Exception as e:
-            print(f"Warning: automatic harmonization on get_session failed: {e}")
+    # Slow path: pin session, serialize only THIS session's reload, perform I/O outside _SESSION_LOCK
+    _acquire_pin(sid)
+    try:
+        _evict_lru_session_dataframes(protect_ids={sid})
+        reload_lock = _get_reload_lock(sid)
+        with reload_lock:
+            # Re-check missing slots and snapshot paths under lock
+            with _SESSION_LOCK:
+                if sid not in _AUDIT_SESSIONS:
+                    return None
+                sess = _AUDIT_SESSIONS[sid]
+                to_load = {
+                    df_k: sess.get(path_k)
+                    for df_k, path_k in (
+                        ("real_df", "real_csv_path"),
+                        ("synth_df", "synth_csv_path"),
+                        ("harmonized_real_df", "harmonized_real_csv_path"),
+                        ("harmonized_synth_df", "harmonized_synth_csv_path"),
+                    )
+                    if sess.get(df_k) is None and sess.get(path_k)
+                }
 
-    return sess
+            # Perform disk CSV I/O outside global _SESSION_LOCK
+            loaded_dfs: Dict[str, pd.DataFrame] = {}
+            for df_k, path_str in to_load.items():
+                loaded = _read_csv_flexible(path_str)
+                if loaded is not None:
+                    loaded_dfs[df_k] = loaded
+
+            # Install loaded DataFrames only if the slot is still None (never clobber concurrent mutations)
+            with _SESSION_LOCK:
+                if sid not in _AUDIT_SESSIONS:
+                    return None
+                sess = _AUDIT_SESSIONS[sid]
+                for df_k, df_val in loaded_dfs.items():
+                    if sess.get(df_k) is None:
+                        sess[df_k] = df_val
+                do_harm = (
+                    (sess.get("harmonized_real_df") is None or sess.get("harmonized_synth_df") is None)
+                    and sess.get("real_df") is not None
+                    and sess.get("synth_df") is not None
+                )
+                r_ref = sess.get("real_df")
+                s_ref = sess.get("synth_df")
+                do_schema = (
+                    not sess.get("schema_comparison")
+                    and r_ref is not None
+                    and s_ref is not None
+                    and sess.get("type") != "benchmark"
+                )
+                sess_snapshot = dict(sess) if do_harm else None
+
+            # Harmonize and rebuild schema_comparison outside global _SESSION_LOCK
+            harm_pair = None
+            if do_harm and sess_snapshot is not None:
+                try:
+                    harm_pair = apply_harmonization(sess_snapshot)
+                except Exception as e:
+                    print(f"Warning: automatic harmonization on get_session failed: {e}")
+
+            rebuilt_schema = None
+            if do_schema and r_ref is not None and s_ref is not None:
+                try:
+                    rebuilt_schema = _build_schema_comparison(r_ref, s_ref)
+                except Exception:
+                    rebuilt_schema = None
+
+            with _SESSION_LOCK:
+                if sid not in _AUDIT_SESSIONS:
+                    return None
+                sess = _AUDIT_SESSIONS[sid]
+                if harm_pair is not None:
+                    if sess.get("harmonized_real_df") is None:
+                        sess["harmonized_real_df"] = harm_pair[0]
+                    if sess.get("harmonized_synth_df") is None:
+                        sess["harmonized_synth_df"] = harm_pair[1]
+                if rebuilt_schema is not None and not sess.get("schema_comparison"):
+                    sess["schema_comparison"] = rebuilt_schema
+                sess["_last_accessed"] = _t_acc.monotonic()
+                return sess
+    finally:
+        _release_pin(sid)
 
 
 
@@ -612,10 +1154,43 @@ def get_session(session_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
 # Upload & Pre-Audit Ingestion Workflow
 # ---------------------------------------------------------------------------
 
+def _check_csv_duplicate_headers(file_bytes: bytes, delimiter: str, encoding: str) -> None:
+    """Detect genuine duplicate non-empty column names in the raw CSV header row before Pandas auto-renames them.
+
+    Skips empty/unnamed header fields (e.g. trailing 'a;b;;') and ignores single-field splits caused by
+    a wrong candidate delimiter so delimiter fallback still works cleanly.
+    """
+    import csv as _csv
+
+    buf = io.StringIO(file_bytes[:65536].decode(encoding, errors="replace"), newline="")
+    try:
+        reader = _csv.reader(buf, delimiter=delimiter)
+        header = next(reader, None)
+    except Exception:
+        return
+    if not header or len(header) <= 1:
+        return
+    seen: set = set()
+    dups: List[str] = []
+    for raw_col in header:
+        col = raw_col.lstrip("\ufeff").strip()
+        if not col:
+            continue
+        if col in seen and col not in dups:
+            dups.append(col)
+        seen.add(col)
+    if dups:
+        raise ValueError(
+            f"Dataset contains duplicate column names: {dups}. "
+            "Please rename or remove duplicate headers and re-upload."
+        )
+
+
 def parse_uploaded_file(
     file_bytes: bytes,
     filename: str,
     delimiter: Optional[str] = None,
+    header_row: int = 0,
 ) -> pd.DataFrame:
     """
     Parse uploaded CSV or Excel file safely in memory.
@@ -624,8 +1199,9 @@ def parse_uploaded_file(
     if len(file_bytes) == 0:
         raise ValueError("Uploaded file is empty (0 bytes).")
 
-    if len(file_bytes) > MAX_UPLOAD_SIZE_BYTES:
-        raise ValueError(f"File size exceeds maximum permitted limit ({MAX_UPLOAD_SIZE_BYTES // (1024*1024)} MB).")
+    max_bytes = get_max_upload_bytes()
+    if len(file_bytes) > max_bytes:
+        raise ValueError(f"File size exceeds maximum permitted limit ({max_bytes // (1024*1024)} MB).")
 
     ext = Path(filename).suffix.lower()
     if ext not in [".csv", ".xlsx", ".xls"]:
@@ -640,14 +1216,14 @@ def parse_uploaded_file(
             wb = xlrd.open_workbook(file_contents=file_bytes, formatting_info=False)
             try:
                 sheet = wb.sheet_by_index(0)
-                if sheet.nrows == 0:
+                if sheet.nrows <= header_row:
                     raise ValueError("Dataset parsed successfully but contains 0 rows.")
-                raw_header = sheet.row_values(0)
+                raw_header = sheet.row_values(header_row)
                 columns = [
                     str(c).strip() if str(c).strip() != "" else f"Unnamed: {idx}"
                     for idx, c in enumerate(raw_header)
                 ]
-                rows = [sheet.row_values(r) for r in range(1, sheet.nrows)]
+                rows = [sheet.row_values(r) for r in range(header_row + 1, sheet.nrows)]
             finally:
                 wb.release_resources()
             df = pd.DataFrame(rows, columns=columns)
@@ -656,9 +1232,9 @@ def parse_uploaded_file(
             raise
         except Exception:
             buffer.seek(0)
-            df = pd.read_excel(buffer)
+            df = pd.read_excel(buffer, header=header_row)
     elif ext == ".xlsx":
-        df = pd.read_excel(buffer)
+        df = pd.read_excel(buffer, header=header_row)
     else:
         # Determine candidate delimiters
         if delimiter:
@@ -682,6 +1258,7 @@ def parse_uploaded_file(
         for enc in ["utf-8", "utf-8-sig", "latin1", "cp1252"]:
             for d in delims_to_try:
                 try:
+                    _check_csv_duplicate_headers(file_bytes, d, enc)
                     buffer.seek(0)
                     cand_df = pd.read_csv(buffer, sep=d, encoding=enc, low_memory=False)
                     if cand_df is not None and len(cand_df.columns) > 1:
@@ -689,6 +1266,8 @@ def parse_uploaded_file(
                         break
                     elif df is None and cand_df is not None:
                         df = cand_df
+                except ValueError:
+                    raise
                 except Exception as e:
                     last_exc = e
             if df is not None and len(df.columns) > 1:
@@ -727,12 +1306,31 @@ def create_and_ingest_custom_audit(
     Ingest uploaded real and synthetic datasets into a new isolated audit session.
     Generates profiles, 5-row previews, and schema compatibility checks.
     """
+    total_bytes = len(real_file_bytes) + len(synth_file_bytes)
+    max_total_bytes = get_max_total_upload_bytes()
+    if total_bytes > max_total_bytes:
+        raise ValueError(
+            f"Combined upload size ({total_bytes / (1024*1024):.1f} MB) exceeds the total limit "
+            f"({max_total_bytes // (1024*1024)} MB)."
+        )
+
     real_df = parse_uploaded_file(real_file_bytes, real_filename, delimiter=real_delimiter)
     del real_file_bytes
     synth_df = parse_uploaded_file(synth_file_bytes, synth_filename, delimiter=synth_delimiter)
     del synth_file_bytes
     import gc
     gc.collect()
+
+    # Estimated in-memory DataFrame RAM admission guard (prevents Free Tier 512 MB OOM 502 crashes)
+    est_ram_bytes = _estimate_df_ram_bytes(real_df) + _estimate_df_ram_bytes(synth_df)
+    max_ram_bytes = get_max_estimated_ram_bytes()
+    if est_ram_bytes > max_ram_bytes:
+        del real_df, synth_df
+        gc.collect()
+        raise ValueError(
+            f"Estimated dataset memory ({est_ram_bytes / (1024*1024):.1f} MB) exceeds the server safety limit "
+            f"({max_ram_bytes // (1024*1024)} MB). Reduce row/column count or deploy on a higher-RAM plan."
+        )
 
     session_id = f"custom_{uuid.uuid4().hex[:10]}"
     name = audit_name.strip() or f"Audit: {Path(real_filename).stem} vs {Path(synth_filename).stem}"
@@ -743,33 +1341,8 @@ def create_and_ingest_custom_audit(
     synth_profile = profile_dataset(synth_df)
     compat = check_dataset_compatibility(real_df, synth_df)
 
-    # Schema comparison rows
-    schema_comparison = []
-    all_cols = sorted(list(set(real_df.columns).union(set(synth_df.columns))))
-    for col in all_cols:
-        in_real = col in real_df.columns
-        in_synth = col in synth_df.columns
-        r_type = str(real_df[col].dtype) if in_real else "—"
-        s_type = str(synth_df[col].dtype) if in_synth else "—"
-        if in_real and in_synth:
-            status = "MATCH" if r_type == s_type else "MISMATCH"
-            norm_status = "match" if r_type == s_type else "type_mismatch"
-        elif in_real:
-            status = "MISMATCH"
-            norm_status = "missing_in_synth"
-        else:
-            status = "MISMATCH"
-            norm_status = "extra_in_synth"
-
-        schema_comparison.append({
-            "column": col,
-            "real_column": col if in_real else "—",
-            "real_type": r_type,
-            "synth_type": s_type,
-            "synthetic_type": s_type,
-            "status": status,
-            "norm_status": norm_status,
-        })
+    # Schema comparison rows (dtype-family aware)
+    schema_comparison = _build_schema_comparison(real_df, synth_df)
 
     val_report = validation_service.evaluate_dataset_validation(
         session_id=session_id,
@@ -778,74 +1351,64 @@ def create_and_ingest_custom_audit(
         dataset_version=1,
         domain=assigned_domain,
         source_info=source_info,
+        real_profile=real_profile,
+        synth_profile=synth_profile,
     )
 
-    _AUDIT_SESSIONS[session_id] = {
-        "id": session_id,
-        "name": name,
-        "domain": assigned_domain,
-        "type": "custom",
-        "status": "validated",
-        "lifecycle_state": "VALIDATED",
-        "created_at": datetime.now().isoformat(),
-        "real_df": real_df,
-        "synth_df": synth_df,
-        "real_filename": real_filename,
-        "synth_filename": synth_filename,
-        "source_info": source_info or {"source": "Direct Upload", "repository": "Local File"},
-        "is_holdout_established": is_holdout_established,
-        "dataset_version": 1,
-        "column_mapping": {},
-        "excluded_columns": [],
-        "type_conversions": {},
-        "transformation_audit_log": [],
-        "validation_report": val_report,
-        "real_profile": real_profile,
-        "synth_profile": synth_profile,
-        "compatibility": compat,
-        "schema_comparison": schema_comparison,
-        "harmonized_real_df": None,
-        "harmonized_synth_df": None,
-        "primary_report": None,
-        "knockout_results": None,
-        "utility_results": None,
-        "global_fidelity_cache": None,
-        "local_reality_coverage_cache": None,
-        "gap_quantification_cache": None,
-        "config": {},
-    }
+    import time as _t_ing
+    with pin_session(session_id):
+        with _SESSION_LOCK:
+            _AUDIT_SESSIONS[session_id] = {
+                "id": session_id,
+                "name": name,
+                "domain": assigned_domain,
+                "type": "custom",
+                "status": "validated",
+                "lifecycle_state": "VALIDATED",
+                "created_at": datetime.now().isoformat(),
+                "_last_accessed": _t_ing.monotonic(),
+                "real_df": real_df,
+                "synth_df": synth_df,
+                "real_filename": real_filename,
+                "synth_filename": synth_filename,
+                "source_info": source_info or {"source": "Direct Upload", "repository": "Local File"},
+                "is_holdout_established": is_holdout_established,
+                "dataset_version": 1,
+                "column_mapping": {},
+                "excluded_columns": [],
+                "type_conversions": {},
+                "sentinel_tokens": [],
+                "real_row_count": len(real_df),
+                "synth_row_count": len(synth_df),
+                "transformation_audit_log": [],
+                "validation_report": val_report,
+                "real_profile": real_profile,
+                "synth_profile": synth_profile,
+                "compatibility": compat,
+                "schema_comparison": schema_comparison,
+                "harmonized_real_df": None,
+                "harmonized_synth_df": None,
+                "primary_report": None,
+                "knockout_results": None,
+                "utility_results": None,
+                "global_fidelity_cache": None,
+                "local_reality_coverage_cache": None,
+                "gap_quantification_cache": None,
+                "config": {},
+            }
 
-    # Immediately establish harmonized working DataFrames
-    apply_harmonization(_AUDIT_SESSIONS[session_id])
+        # Immediately establish harmonized working DataFrames while pinned
+        apply_harmonization(_AUDIT_SESSIONS[session_id])
 
-    # Persist session to disk
-    persist_audit_session(session_id)
+        # Persist session to disk while pinned
+        persist_audit_session(session_id)
+        with _SESSION_LOCK:
+            _AUDIT_SESSIONS[session_id]["_last_accessed"] = _t_ing.monotonic()
 
-    real_prof_dict = {
-        "row_count": len(real_df),
-        "rows": len(real_df),
-        "column_count": len(real_df.columns),
-        "columns": len(real_df.columns),
-        "total_missing_cells": sum(real_profile.explicit_missing_value_counts.values()),
-        "explicit_nulls": sum(real_profile.explicit_missing_value_counts.values()),
-        "duplicate_row_count": real_profile.duplicate_row_count,
-        "duplicate_rows": real_profile.duplicate_row_count,
-        "duplicates": real_profile.duplicate_row_count,
-        "inferred_types": real_profile.inferred_data_types,
-    }
+    _evict_lru_session_dataframes(protect_ids={session_id})
 
-    synth_prof_dict = {
-        "row_count": len(synth_df),
-        "rows": len(synth_df),
-        "column_count": len(synth_df.columns),
-        "columns": len(synth_df.columns),
-        "total_missing_cells": sum(synth_profile.explicit_missing_value_counts.values()),
-        "explicit_nulls": sum(synth_profile.explicit_missing_value_counts.values()),
-        "duplicate_row_count": synth_profile.duplicate_row_count,
-        "duplicate_rows": synth_profile.duplicate_row_count,
-        "duplicates": synth_profile.duplicate_row_count,
-        "inferred_types": synth_profile.inferred_data_types,
-    }
+    real_prof_dict = _format_profile_dict(real_df, real_profile)
+    synth_prof_dict = _format_profile_dict(synth_df, synth_profile)
 
     return {
         "session_id": session_id,
@@ -898,6 +1461,7 @@ def execute_audit_analysis(
     min_support: int = 10,
     equivalence_delta: float = 0.015,
     target_column: Optional[str] = None,
+    positive_label: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Execute full scientific evaluation on the active session's uploaded datasets:
@@ -917,6 +1481,8 @@ def execute_audit_analysis(
     session["status"] = "running"
     session["error_message"] = None
     session["progress"] = {"stage": "Harmonizing datasets & validating compatibility...", "pct": 10}
+    import time as _time
+    _t_audit_start = _time.monotonic()
 
     try:
         # Update column mapping if provided (replacing any superseded source key targeting the same column)
@@ -933,6 +1499,22 @@ def execute_audit_analysis(
                 "Cannot execute audit: Reference and synthetic datasets share zero common features. "
                 "Please configure column mappings or select matching datasets."
             )
+
+        # Enforce validation hard blockers server-side (prevents bypassing e.g. N < 30 via API)
+        # Respects opt-in sentinel_tokens so resolved Case 14 warnings never silently reappear (FIN-03).
+        if session.get("real_df") is not None and session.get("synth_df") is not None:
+            vr = _evaluate_session_validation(session, target_column=target_column)
+            session["validation_report"] = vr
+            hard_blockers = [
+                f for f in (vr.get("findings") or [])
+                if f.get("severity") == "hard_blocker" and f.get("status") != "resolved"
+            ]
+            if vr.get("validation_status") == "blocked" or hard_blockers:
+                reasons = "; ".join(
+                    str(f.get("case_title") or f.get("plain_title") or f.get("id"))
+                    for f in hard_blockers[:4]
+                ) or "Unresolved validation hard blocker(s)."
+                raise ValueError(f"Audit blocked by unresolved validation hard blocker(s): {reasons}")
 
         real_eval = harmonized_real[aligned_cols].copy()
         synth_eval = harmonized_synth[aligned_cols].copy()
@@ -1039,7 +1621,9 @@ def execute_audit_analysis(
                     real_eval,
                     synth_eval,
                     target_column=target_column,
-                    upstream_report=local_report
+                    upstream_report=local_report,
+                    positive_label=positive_label,
+                    dataset_name=session.get("name") or session["id"],
                 )
         else:
             utility_data = {
@@ -1059,6 +1643,7 @@ def execute_audit_analysis(
         primary_rep_dict["split_stratify_column"] = strat_col.name if (is_independent_confirmation and strat_col is not None) else None
         session["primary_report"] = primary_rep_dict
         session.pop("_cached_flattened_local_gaps", None)
+        session["duration_seconds"] = round(_time.monotonic() - _t_audit_start, 2)
         session["global_fidelity_cache"] = _format_global_fidelity_dict(glob_report, session=session)
         session["utility_results"] = utility_data
 
@@ -1100,13 +1685,20 @@ def execute_audit_analysis(
 
         session["status"] = "completed"
         session["lifecycle_state"] = "COMPLETED"
+        session["duration_seconds"] = round(_time.monotonic() - _t_audit_start, 2)
         session["error_message"] = None
         session["progress"] = {"stage": "Audit completed! Persisted to disk.", "pct": 100}
+        resolved_pos_label = (
+            utility_data.get("positive_class")
+            if isinstance(utility_data, dict) and utility_data.get("positive_class") is not None
+            else positive_label
+        )
         session["config"] = {
             "max_dimension": max_dimension,
             "min_support": min_support,
             "equivalence_delta": equivalence_delta,
             "target_column": target_column,
+            "positive_label": resolved_pos_label,
         }
 
         # ONLY NOW activate this completed custom session
@@ -1114,6 +1706,9 @@ def execute_audit_analysis(
 
         # Persist completed audit session & scientific reports to disk
         persist_audit_session(session_id)
+        import gc as _gc_done
+        _gc_done.collect()
+        _evict_lru_session_dataframes(protect_ids={session_id})
 
         return {
             "status": "completed",
@@ -1225,6 +1820,7 @@ def _run_utility_evaluation(
     test_size: float = 0.2,
     random_state: int = 42,
     provenance_metadata: Optional[Dict[str, Any]] = None,
+    dataset_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Single authoritative Module 4 downstream predictive utility evaluation.
@@ -1348,7 +1944,11 @@ def _run_utility_evaluation(
             for idx, item in enumerate(prioritized_sgs[:max_selected], 1):
                 try:
                     raw_dict = item if isinstance(item, dict) else item.to_dict()
-                    adapted_sg = adapt_upstream_subgroup(raw_dict, index=idx)
+                    adapted_sg = adapt_upstream_subgroup(
+                        raw_dict,
+                        index=idx,
+                        available_columns=set(feature_cols),
+                    )
                     subgroups.append(adapted_sg)
                 except Exception as adapt_err:
                     err_msg = f"Excluded upstream subgroup #{idx} due to adapter error: {type(adapt_err).__name__}: {adapt_err}"
@@ -1376,7 +1976,7 @@ def _run_utility_evaluation(
             },
             subgroups=subgroups,
             is_demonstration_dataset=False,
-            dataset_name=str(target_column),
+            dataset_name=str(dataset_name or target_column),
             provenance_metadata=provenance_metadata,
         )
         evaluator = Module4Evaluator(task_cfg)
@@ -1722,7 +2322,16 @@ def _format_global_fidelity_dict(rep: Any, session: Optional[Dict[str, Any]] = N
         "integrity_rules_violations": integrity.get("with_violations", 0),
         "dataset_name": session.get("name", "Bank Marketing (bank-full)") if session else "Bank Marketing (bank-full)",
         "run_date": created_at_str,
-        "duration": "18 min 24 sec" if (session and session.get("type") == "benchmark") else "14 sec",
+        "duration_seconds": session.get("duration_seconds") if session else None,
+        "duration": (
+            (
+                f"{int(session['duration_seconds']) // 60} min {int(round(session['duration_seconds'])) % 60} sec"
+                if session["duration_seconds"] >= 60
+                else f"{session['duration_seconds']:.1f} sec"
+            )
+            if (session and isinstance(session.get("duration_seconds"), (int, float)) and session["duration_seconds"] >= 0)
+            else "Not recorded"
+        ),
         "status": "Completed",
     }
 
@@ -1846,46 +2455,14 @@ def get_overview_kpis(session_id: Optional[str] = None) -> Dict[str, Any]:
             "status": session.get("status", "empty"),
         }
 
-    sum_tbl = rep.get("summary_table")
+    kpis = _extract_report_kpis(rep)
     subgroups = rep.get("subgroup_results", [])
-    if sum_tbl:
-        n_missing = sum_tbl.get("statistically_supported_missing", 0)
-        n_under = sum_tbl.get("statistically_supported_underrepresented", 0)
-        n_over = sum_tbl.get("statistically_supported_overrepresented", 0)
-        n_div = sum_tbl.get("statistically_supported_divergence", 0)
-        n_equiv = sum_tbl.get("statistically_supported_equivalence", 0)
-        n_indet = sum_tbl.get("indeterminate_evidence", 0)
-        n_unsup = sum_tbl.get("unsupported_sample_size", 0)
-        n_total = rep.get("total_candidates_mined") or len(subgroups)
-    else:
-        statuses = [s.get("status") for s in subgroups]
-        n_missing = statuses.count("statistically_supported_missing")
-        n_under = statuses.count("statistically_supported_underrepresented")
-        n_over = statuses.count("statistically_supported_overrepresented")
-        n_div = statuses.count("statistically_supported_divergence")
-        n_equiv = statuses.count("statistically_supported_equivalence")
-        n_indet = statuses.count("indeterminate_evidence")
-        n_unsup = sum(1 for st in statuses if "unsupported" in str(st))
-        n_total = len(subgroups)
-
     return {
         "session_id": session["id"],
         "session_name": session["name"],
         "has_active_audit": True,
-        "total_candidates": n_total,
         "total_evaluated": len(subgroups),
-        "missing_count": n_missing,
-        "statistically_supported_missing": n_missing,
-        "underrepresented_count": n_under,
-        "statistically_supported_underrepresented": n_under,
-        "overrepresented_count": n_over,
-        "statistically_supported_overrepresented": n_over,
-        "divergence_count": n_div,
-        "statistically_supported_divergence": n_div,
-        "equivalence_count": n_equiv,
-        "statistically_supported_equivalence": n_equiv,
-        "indeterminate_count": n_indet,
-        "unsupported_count": n_unsup,
+        **kpis,
         "status": session.get("status", "completed"),
     }
 
@@ -2333,13 +2910,26 @@ def apply_harmonization(session: Dict[str, Any]) -> Tuple[pd.DataFrame, pd.DataF
     mapping = session.get("column_mapping") or {}
     excluded = set(session.get("excluded_columns") or [])
     conversions = session.get("type_conversions") or {}
+    sentinel_tokens = [str(t).strip().lower() for t in (session.get("sentinel_tokens") or []) if str(t).strip()]
 
-    if not mapping and not conversions and not excluded:
+    if not mapping and not conversions and not excluded and not sentinel_tokens:
         harmonized_real = real_df
         harmonized_synth = synth_df
     else:
         real_df_work = real_df.copy()
         synth_df_work = synth_df.copy()
+
+        # 0. Symmetric opt-in sentinel normalization (applied identically to both working copies)
+        if sentinel_tokens:
+            token_set = set(sentinel_tokens)
+            for df_w in (real_df_work, synth_df_work):
+                for col in df_w.columns:
+                    s = df_w[col]
+                    if pd.api.types.is_numeric_dtype(s) or pd.api.types.is_bool_dtype(s):
+                        continue
+                    mask = s.notna() & s.astype(str).str.strip().str.lower().isin(token_set)
+                    if mask.any():
+                        df_w.loc[mask, col] = np.nan
 
         # 1. Rename mapped columns
         if mapping:
@@ -2394,19 +2984,7 @@ def resolve_column_mapping(session_id: str, mapping: Dict[str, str]) -> Dict[str
 
     apply_harmonization(session)
 
-    session["validation_report"] = validation_service.evaluate_dataset_validation(
-        session_id=session["id"],
-        real_df=session["real_df"],
-        synth_df=session["synth_df"],
-        dataset_version=session.get("dataset_version", 1),
-        domain=session.get("domain", "General"),
-        source_info=session.get("source_info"),
-        column_mapping=session.get("column_mapping"),
-        excluded_columns=session.get("excluded_columns"),
-        type_conversions=session.get("type_conversions"),
-        reference_metadata=session.get("reference_metadata"),
-        target_column=session.get("config", {}).get("target_column"),
-    )
+    session["validation_report"] = _evaluate_session_validation(session)
     persist_audit_session(session_id, overwrite_csvs=True)
     return session["validation_report"]
 
@@ -2435,19 +3013,7 @@ def resolve_exclude_column(session_id: str, column: str, reason: str = "User exc
 
     apply_harmonization(session)
 
-    session["validation_report"] = validation_service.evaluate_dataset_validation(
-        session_id=session["id"],
-        real_df=session["real_df"],
-        synth_df=session["synth_df"],
-        dataset_version=session.get("dataset_version", 1),
-        domain=session.get("domain", "General"),
-        source_info=session.get("source_info"),
-        column_mapping=session.get("column_mapping"),
-        excluded_columns=session.get("excluded_columns"),
-        type_conversions=session.get("type_conversions"),
-        reference_metadata=session.get("reference_metadata"),
-        target_column=session.get("config", {}).get("target_column"),
-    )
+    session["validation_report"] = _evaluate_session_validation(session)
     persist_audit_session(session_id, overwrite_csvs=True)
     return session["validation_report"]
 
@@ -2502,21 +3068,136 @@ def resolve_type_conversion(session_id: str, column: str, target_type: str) -> D
 
     apply_harmonization(session)
 
-    session["validation_report"] = validation_service.evaluate_dataset_validation(
-        session_id=session["id"],
-        real_df=session["real_df"],
-        synth_df=session["synth_df"],
-        dataset_version=session.get("dataset_version", 1),
-        domain=session.get("domain", "General"),
-        source_info=session.get("source_info"),
-        column_mapping=session.get("column_mapping"),
-        excluded_columns=session.get("excluded_columns"),
-        type_conversions=session.get("type_conversions"),
-        reference_metadata=session.get("reference_metadata"),
-        target_column=session.get("config", {}).get("target_column"),
-    )
+    session["validation_report"] = _evaluate_session_validation(session)
     persist_audit_session(session_id, overwrite_csvs=True)
     return session["validation_report"]
+
+
+def resolve_sentinels_with_details(session_id: str, tokens: List[str]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Opt-in symmetric sentinel missing-value normalization on working copies only.
+
+    Returns (validation_report, refreshed_details) with no mutable scratch key on `session`.
+    """
+    session = get_session(session_id)
+    if not session:
+        raise ValueError(f"Session '{session_id}' not found.")
+    clean_tokens = sorted({str(t).strip() for t in tokens if str(t).strip()})
+    if not clean_tokens:
+        raise ValueError("Provide at least one non-empty sentinel token to normalize.")
+
+    # Guard against accidental coercion of common valid categorical labels
+    forbidden = {"no", "yes", "n", "y", "m", "f", "0", "1", "-1", "true", "false"}
+    bad = [t for t in clean_tokens if t.lower() in forbidden]
+    if bad:
+        raise ValueError(f"Refusing to normalize ambiguous valid value(s) as missing sentinels: {bad}")
+
+    with _SESSION_LOCK:
+        existing = set(session.get("sentinel_tokens") or [])
+        session["sentinel_tokens"] = sorted(existing | set(clean_tokens))
+        session.setdefault("transformation_audit_log", []).append({
+            "timestamp": datetime.now().isoformat(),
+            "action": "normalize_sentinels",
+            "tokens": clean_tokens,
+        })
+        _invalidate_session_outputs(session)
+
+    harm_real, harm_synth = apply_harmonization(session)
+    val_real, val_synth = _apply_sentinel_tokens_only(
+        session["real_df"], session["synth_df"], session.get("sentinel_tokens")
+    )
+    val_real_prof = profile_dataset(val_real)
+    val_synth_prof = profile_dataset(val_synth)
+    session["schema_comparison"] = _build_schema_comparison(harm_real, harm_synth)
+    session["validation_report"] = _evaluate_session_validation(
+        session, real_profile=val_real_prof, synth_profile=val_synth_prof
+    )
+    details = _build_resolved_details(session, val_real, val_synth, val_real_prof, val_synth_prof)
+    persist_audit_session(session_id, overwrite_csvs=True)
+    return session["validation_report"], details
+
+
+def resolve_sentinels(session_id: str, tokens: List[str]) -> Dict[str, Any]:
+    """Backward-compatible wrapper returning only the updated validation_report."""
+    report, _details = resolve_sentinels_with_details(session_id, tokens)
+    return report
+
+
+def resolve_header_row_with_details(
+    session_id: str, role: str = "real", header_row: int = 1
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Promote row `header_row` (currently row 0 of parsed DataFrame) to column headers.
+
+    Returns (validation_report, refreshed_details) with no mutable scratch key on `session`.
+    """
+    session = get_session(session_id)
+    if not session:
+        raise ValueError(f"Session '{session_id}' not found.")
+    if role not in ("real", "synthetic"):
+        raise ValueError("role must be 'real' or 'synthetic'.")
+    if header_row != 1:
+        raise ValueError("Only promoting row 1 (index 0 of current table) is supported after ingestion.")
+
+    key = "real_df" if role == "real" else "synth_df"
+    df = session.get(key)
+    if df is None or len(df) < 2:
+        raise ValueError(f"Cannot promote header row on {role} dataset: insufficient rows.")
+
+    new_cols = [str(c).strip() if str(c).strip() != "" else f"Unnamed: {i}" for i, c in enumerate(df.iloc[0].tolist())]
+    # Reject duplicate promoted column names
+    dups = pd.Series(new_cols).value_counts()
+    dup_names = dups[dups > 1].index.tolist()
+    if dup_names:
+        raise ValueError(f"Promoted header row contains duplicate column names: {dup_names}")
+
+    promoted = df.iloc[1:].copy().reset_index(drop=True)
+    promoted.columns = new_cols
+    # Attempt safe numeric inference per column after removing text header row
+    for col in promoted.columns:
+        try:
+            promoted[col] = pd.to_numeric(promoted[col])
+        except (ValueError, TypeError):
+            pass
+
+    with _SESSION_LOCK:
+        session[key] = promoted
+        session["real_row_count"] = len(session["real_df"])
+        session["synth_row_count"] = len(session["synth_df"])
+        session["dataset_version"] = session.get("dataset_version", 1) + 1
+        session.setdefault("transformation_audit_log", []).append({
+            "timestamp": datetime.now().isoformat(),
+            "action": "promote_header_row",
+            "role": role,
+            "header_row": header_row,
+        })
+        _prune_stale_transforms(session)
+        _invalidate_session_outputs(session)
+
+    apply_harmonization(session)
+    session["real_profile"] = profile_dataset(session["real_df"])
+    session["synth_profile"] = profile_dataset(session["synth_df"])
+    session["compatibility"] = check_dataset_compatibility(session["real_df"], session["synth_df"])
+    session["schema_comparison"] = _build_schema_comparison(session["real_df"], session["synth_df"])
+    val_real, val_synth = _apply_sentinel_tokens_only(
+        session["real_df"], session["synth_df"], session.get("sentinel_tokens")
+    )
+    if session.get("sentinel_tokens"):
+        val_real_prof = profile_dataset(val_real)
+        val_synth_prof = profile_dataset(val_synth)
+    else:
+        val_real_prof = session["real_profile"]
+        val_synth_prof = session["synth_profile"]
+    session["validation_report"] = _evaluate_session_validation(
+        session, real_profile=val_real_prof, synth_profile=val_synth_prof
+    )
+    details = _build_resolved_details(session, val_real, val_synth, val_real_prof, val_synth_prof)
+    persist_audit_session(session_id, overwrite_csvs=True)
+    return session["validation_report"], details
+
+
+def resolve_header_row(session_id: str, role: str = "real", header_row: int = 1) -> Dict[str, Any]:
+    """Backward-compatible wrapper returning only the updated validation_report."""
+    report, _details = resolve_header_row_with_details(session_id, role=role, header_row=header_row)
+    return report
 
 
 def update_reference_metadata(session_id: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
@@ -2535,42 +3216,19 @@ def update_reference_metadata(session_id: str, metadata: Dict[str, Any]) -> Dict
     if "domain" in metadata and metadata["domain"]:
         session["domain"] = metadata["domain"]
 
-    session["validation_report"] = validation_service.evaluate_dataset_validation(
-        session_id=session["id"],
-        real_df=session["real_df"],
-        synth_df=session["synth_df"],
-        dataset_version=session.get("dataset_version", 1),
-        domain=session.get("domain", "General"),
-        source_info=session.get("source_info"),
-        column_mapping=session.get("column_mapping"),
-        excluded_columns=session.get("excluded_columns"),
-        type_conversions=session.get("type_conversions"),
-        reference_metadata=session.get("reference_metadata"),
-        target_column=metadata.get("target_column") or session.get("config", {}).get("target_column"),
-    )
+    target_override = metadata.get("target_column") or session.get("config", {}).get("target_column")
+    session["validation_report"] = _evaluate_session_validation(session, target_column=target_override)
     persist_audit_session(session_id)
     return session["validation_report"]
 
 
 def revalidate_session(session_id: str) -> Dict[str, Any]:
-    """Force revalidation calculation of active session datasets."""
+    """Force revalidation calculation of active session datasets (preserving opt-in sentinel normalization)."""
     session = get_session(session_id)
     if not session:
         raise ValueError(f"Session '{session_id}' not found.")
 
-    session["validation_report"] = validation_service.evaluate_dataset_validation(
-        session_id=session["id"],
-        real_df=session["real_df"],
-        synth_df=session["synth_df"],
-        dataset_version=session.get("dataset_version", 1),
-        domain=session.get("domain", "General"),
-        source_info=session.get("source_info"),
-        column_mapping=session.get("column_mapping"),
-        excluded_columns=session.get("excluded_columns"),
-        type_conversions=session.get("type_conversions"),
-        reference_metadata=session.get("reference_metadata"),
-        target_column=session.get("config", {}).get("target_column"),
-    )
+    session["validation_report"] = _evaluate_session_validation(session)
     persist_audit_session(session_id)
     return session["validation_report"]
 
@@ -2589,47 +3247,85 @@ def replace_session_dataset(session_id: str, role: str, file_bytes: bytes, filen
     if session.get("lifecycle_state") == "RUNNING":
         raise ValueError("Dataset replacement deferred: an analysis is actively running on this dataset.")
 
-    # Parse and validate candidate file before touching existing state
-    new_df = parse_uploaded_file(file_bytes, filename)
-
-    if role == "real":
-        session["real_df"] = new_df
-        session["real_filename"] = filename
-    elif role == "synthetic":
-        session["synth_df"] = new_df
-        session["synth_filename"] = filename
-    else:
+    if role not in ("real", "synthetic"):
         raise ValueError(f"Invalid dataset role '{role}'. Expected 'real' or 'synthetic'.")
 
-    # Increment dataset version (Section 8.4 & 8.7)
-    session["dataset_version"] = session.get("dataset_version", 1) + 1
+    # Enforce per-file size limit & total payload limit against companion file BEFORE mutating session
+    max_file_bytes = get_max_upload_bytes()
+    if len(file_bytes) > max_file_bytes:
+        raise ValueError(f"File size exceeds maximum permitted limit ({max_file_bytes // (1024*1024)} MB).")
 
-    # Invalidate all stale analytical outputs
-    _invalidate_session_outputs(session)
-    session["lifecycle_state"] = "VALIDATED"
-    session["status"] = "validated"
+    companion_path_key = "synth_csv_path" if role == "real" else "real_csv_path"
+    companion_size = 0
+    cp = session.get(companion_path_key)
+    if cp and Path(cp).exists():
+        try:
+            companion_size = Path(cp).stat().st_size
+        except OSError:
+            companion_size = 0
+    max_total_bytes = get_max_total_upload_bytes()
+    if (len(file_bytes) + companion_size) > max_total_bytes:
+        raise ValueError(
+            f"Combined dataset size ({(len(file_bytes) + companion_size) / (1024*1024):.1f} MB) "
+            f"exceeds the total limit ({max_total_bytes // (1024*1024)} MB)."
+        )
+
+    # Parse and validate candidate file before touching existing state
+    new_df = parse_uploaded_file(file_bytes, filename)
+    companion_df = session.get("synth_df" if role == "real" else "real_df")
+    est_ram_bytes = _estimate_df_ram_bytes(new_df) + _estimate_df_ram_bytes(companion_df)
+    max_ram_bytes = get_max_estimated_ram_bytes()
+    if est_ram_bytes > max_ram_bytes:
+        del new_df
+        import gc as _gc_rep
+        _gc_rep.collect()
+        raise ValueError(
+            f"Estimated dataset memory ({est_ram_bytes / (1024*1024):.1f} MB) exceeds the server safety limit "
+            f"({max_ram_bytes // (1024*1024)} MB). Reduce row/column count or deploy on a higher-RAM plan."
+        )
+
+    with _SESSION_LOCK:
+        if role == "real":
+            session["real_df"] = new_df
+            session["real_filename"] = filename
+            session["real_row_count"] = len(new_df)
+        else:
+            session["synth_df"] = new_df
+            session["synth_filename"] = filename
+            session["synth_row_count"] = len(new_df)
+
+        # Increment dataset version (Section 8.4 & 8.7)
+        session["dataset_version"] = session.get("dataset_version", 1) + 1
+        _prune_stale_transforms(session)
+
+        # Invalidate all stale analytical outputs
+        _invalidate_session_outputs(session)
+        session["lifecycle_state"] = "VALIDATED"
+        session["status"] = "validated"
 
     # Re-harmonize working datasets
     apply_harmonization(session)
 
-    # Re-profile
+    # Re-profile & rebuild schema comparison
     session["real_profile"] = profile_dataset(session["real_df"])
     session["synth_profile"] = profile_dataset(session["synth_df"])
     session["compatibility"] = check_dataset_compatibility(session["real_df"], session["synth_df"])
+    session["schema_comparison"] = _build_schema_comparison(session["real_df"], session["synth_df"])
 
-    # Revalidate
-    session["validation_report"] = validation_service.evaluate_dataset_validation(
-        session_id=session["id"],
-        real_df=session["real_df"],
-        synth_df=session["synth_df"],
-        dataset_version=session["dataset_version"],
-        domain=session.get("domain", "General"),
-        source_info=session.get("source_info"),
-        column_mapping=session.get("column_mapping"),
-        excluded_columns=session.get("excluded_columns"),
-        type_conversions=session.get("type_conversions"),
-        reference_metadata=session.get("reference_metadata"),
-        target_column=session.get("config", {}).get("target_column"),
+    # Revalidate (respecting any opt-in sentinel_tokens; reusing profiles when raw)
+    if session.get("sentinel_tokens"):
+        val_real, val_synth = _apply_sentinel_tokens_only(
+            session["real_df"], session["synth_df"], session.get("sentinel_tokens")
+        )
+        val_real_prof = profile_dataset(val_real)
+        val_synth_prof = profile_dataset(val_synth)
+    else:
+        val_real_prof = session["real_profile"]
+        val_synth_prof = session["synth_profile"]
+    session["validation_report"] = _evaluate_session_validation(
+        session,
+        real_profile=val_real_prof,
+        synth_profile=val_synth_prof,
     )
 
     persist_audit_session(session_id, overwrite_csvs=True)
@@ -2637,5 +3333,8 @@ def replace_session_dataset(session_id: str, role: str, file_bytes: bytes, filen
         "status": "replaced",
         "dataset_version": session["dataset_version"],
         "validation_report": session["validation_report"],
+        "schema_comparison": session["schema_comparison"],
+        "real_profile": _format_profile_dict(session["real_df"], session["real_profile"]),
+        "synth_profile": _format_profile_dict(session["synth_df"], session["synth_profile"]),
     }
 

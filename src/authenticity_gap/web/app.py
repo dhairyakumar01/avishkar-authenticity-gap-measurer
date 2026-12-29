@@ -28,12 +28,21 @@ def create_app(test_config: dict = None) -> Flask:
         static_url_path="/static",
     )
 
-    # Safe upload size cap (configurable via AVISHKAR_MAX_UPLOAD_MB; default 50 MB)
+    # Safe upload size cap (configurable via AVISHKAR_MAX_UPLOAD_MB; default 15 MB for Render Free Tier)
     try:
-        max_upload_mb = int(os.environ.get("AVISHKAR_MAX_UPLOAD_MB", "50"))
+        max_upload_mb = max(1, int(os.environ.get("AVISHKAR_MAX_UPLOAD_MB", "15")))
     except ValueError:
-        max_upload_mb = 50
-    app.config["MAX_CONTENT_LENGTH"] = max(1, max_upload_mb) * 1024 * 1024
+        max_upload_mb = 15
+    try:
+        max_total_upload_mb = max(max_upload_mb, int(os.environ.get("AVISHKAR_MAX_TOTAL_UPLOAD_MB", "24")))
+    except ValueError:
+        max_total_upload_mb = max(max_upload_mb, 24)
+    try:
+        max_estimated_ram_mb = max(32, int(os.environ.get("AVISHKAR_MAX_ESTIMATED_RAM_MB", "180")))
+    except ValueError:
+        max_estimated_ram_mb = 180
+    # Add small multipart overhead allowance above total upload cap
+    app.config["MAX_CONTENT_LENGTH"] = (max_total_upload_mb + 1) * 1024 * 1024
 
     if test_config:
         app.config.update(test_config)
@@ -53,7 +62,7 @@ def create_app(test_config: dict = None) -> Flask:
     def handle_file_too_large(_err):
         return jsonify({
             "error": True,
-            "message": f"Uploaded payload exceeds the {max_upload_mb} MB server limit.",
+            "message": f"Uploaded payload exceeds the {max_total_upload_mb} MB total server limit ({max_upload_mb} MB per file).",
         }), 413
 
     @app.errorhandler(HTTPException)
@@ -83,6 +92,8 @@ def create_app(test_config: dict = None) -> Flask:
             "status": "ok",
             "service": "avishkar-authenticity-gap-measurer",
             "max_upload_mb": max_upload_mb,
+            "max_total_upload_mb": max_total_upload_mb,
+            "max_estimated_ram_mb": max_estimated_ram_mb,
         })
 
     @app.route("/")

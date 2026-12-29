@@ -115,6 +115,8 @@ def evaluate_dataset_validation(
     excluded_columns: Optional[List[str]] = None,
     type_conversions: Optional[Dict[str, str]] = None,
     reference_metadata: Optional[Dict[str, Any]] = None,
+    real_profile: Optional[Any] = None,
+    synth_profile: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Run full 14-case validation on real reference and synthetic datasets.
@@ -261,16 +263,44 @@ def evaluate_dataset_validation(
         ))
 
     # -----------------------------------------------------------------------
-    # Case 3: Differing Column Names (Semantic Mapping Candidates)
+    # Case 3: Differing Column Names (1-to-1 Safe Semantic Mapping Candidates)
     # -----------------------------------------------------------------------
+    import difflib
+
     unmapped_synth = [c for c in synth_cols if c not in real_cols]
     candidate_mappings: List[Dict[str, str]] = []
+    used_synth: set = set()
     for r_col in missing_in_synth:
         r_clean = r_col.lower().replace("_", "").replace(" ", "").replace("-", "")
+        if not r_clean:
+            continue
+        best_s = None
+        best_score = 0.0
         for s_col in unmapped_synth:
+            if s_col in used_synth:
+                continue
             s_clean = s_col.lower().replace("_", "").replace(" ", "").replace("-", "")
-            if r_clean == s_clean or r_clean in s_clean or s_clean in r_clean:
-                candidate_mappings.append({"reference_column": r_col, "synthetic_candidate": s_col})
+            if not s_clean:
+                continue
+            score = 0.0
+            if r_clean == s_clean:
+                score = 1.0
+            elif min(len(r_clean), len(s_clean)) >= 3 and (r_clean in s_clean or s_clean in r_clean):
+                score = 0.85 * (min(len(r_clean), len(s_clean)) / max(len(r_clean), len(s_clean)))
+            elif min(len(r_clean), len(s_clean)) >= 3:
+                ratio = difflib.SequenceMatcher(None, r_clean, s_clean).ratio()
+                if ratio >= 0.72:
+                    score = ratio
+            if score > best_score:
+                best_score = score
+                best_s = s_col
+        if best_s is not None:
+            used_synth.add(best_s)
+            candidate_mappings.append({
+                "reference_column": r_col,
+                "synthetic_candidate": best_s,
+                "similarity": round(float(best_score), 3),
+            })
 
     if candidate_mappings:
         pairs_desc = ", ".join(f"'{m['synthetic_candidate']}' → '{m['reference_column']}'" for m in candidate_mappings[:3])
@@ -572,6 +602,115 @@ def evaluate_dataset_validation(
         recommended_action="Proceed to the audit where Global Fidelity and Local Authenticity Gaps will evaluate these differences with statistical confidence bounds.",
         technical_explanation="Passed to downstream analysis: Module 1 (Macro TVD/Wasserstein) and Module 3 (Subgroup Equivalence Bounds).",
     ))
+
+    # -----------------------------------------------------------------------
+    # Case 14: Suspected Textual Missing-Value Sentinels (e.g., '?', 'N/A')
+    # Reuse precomputed DatasetProfile sentinel counts when supplied (avoids double scan).
+    # -----------------------------------------------------------------------
+    from authenticity_gap.data_preparation import detect_sentinel_missing_values
+
+    if real_profile is not None and hasattr(real_profile, "suspected_sentinel_missing_counts"):
+        r_sent_high = dict(real_profile.suspected_sentinel_missing_counts or {})
+    else:
+        r_sent_high, _r_sent_ambig = detect_sentinel_missing_values(real_df)
+
+    if synth_profile is not None and hasattr(synth_profile, "suspected_sentinel_missing_counts"):
+        s_sent_high = dict(synth_profile.suspected_sentinel_missing_counts or {})
+    else:
+        s_sent_high, _s_sent_ambig = detect_sentinel_missing_values(synth_eval_df)
+    r_sent_total = sum(sum(v.values()) for v in r_sent_high.values())
+    s_sent_total = sum(sum(v.values()) for v in s_sent_high.values())
+    if r_sent_total > 0 or s_sent_total > 0:
+        all_sent_cols = sorted(set(r_sent_high.keys()) | set(s_sent_high.keys()))
+        found_tokens = sorted(
+            {tok for d in list(r_sent_high.values()) + list(s_sent_high.values()) for tok in d.keys()}
+        )
+        findings.append(ValidationFinding(
+            id="finding_case14_suspected_sentinels",
+            case_number=14,
+            case_title="Suspected Hidden Missing-Value Sentinels",
+            severity=SEVERITY_WARNING,
+            affected_dataset="both" if (r_sent_total > 0 and s_sent_total > 0) else ("real" if r_sent_total > 0 else "synthetic"),
+            affected_columns=all_sent_cols,
+            evidence={
+                "real_sentinel_total": int(r_sent_total),
+                "synthetic_sentinel_total": int(s_sent_total),
+                "real_sentinel_counts": r_sent_high,
+                "synthetic_sentinel_counts": s_sent_high,
+                "detected_tokens": found_tokens,
+            },
+            affected_analyses=[MODULE_GLOBAL_FIDELITY, MODULE_LOCAL_REALITY_COVERAGE, MODULE_AUTHENTICITY_GAP],
+            explanation=(
+                f"Detected suspected textual missing-value marker(s) {found_tokens} in {len(all_sent_cols)} column(s) "
+                f"(Reference: {r_sent_total:,} cells, Synthetic: {s_sent_total:,} cells). "
+                "Raw values are preserved without automatic coercion; confirm sentinel normalization if these represent missing data."
+            ),
+            available_actions=["normalize_sentinels"],
+            plain_title="Possible hidden missing values detected",
+            what_observed=(
+                f"Found {r_sent_total:,} reference cell(s) and {s_sent_total:,} synthetic cell(s) using placeholder marker(s) "
+                f"({', '.join(repr(t) for t in found_tokens)}) across {len(all_sent_cols)} column(s)."
+            ),
+            why_it_matters=(
+                "Placeholder text like '?' is treated as an ordinary category unless normalized, hiding true missingness "
+                "and skewing completeness diagnostics and category distributions."
+            ),
+            action_state="Please review",
+            action_reason="Confirming sentinel normalization replaces selected markers with missing values symmetrically in both working datasets.",
+            recommended_action="Normalize these markers only if they represent missing values in your dataset; raw uploaded files remain unchanged.",
+            technical_explanation=f"High-confidence sentinel tokens detected in string/categorical columns: ref={r_sent_high}, synth={s_sent_high}.",
+        ))
+
+    # -----------------------------------------------------------------------
+    # Case 15: Banner / Misplaced Header Row Candidate (Excel / UCI style)
+    # -----------------------------------------------------------------------
+    def _check_banner_row(df_a: pd.DataFrame, cols_b: List[str], role: str) -> Optional[Dict[str, Any]]:
+        if len(df_a) < 2 or not cols_b:
+            return None
+        row0 = [str(v).strip() for v in df_a.iloc[0].tolist()]
+        b_set = {str(c).strip() for c in cols_b}
+        cur_overlap = len({str(c).strip() for c in df_a.columns} & b_set)
+        row0_overlap = len(set(row0) & b_set)
+        if row0_overlap >= max(2, int(0.7 * len(b_set))) and row0_overlap > cur_overlap:
+            return {
+                "role": role,
+                "suggested_header_row": 1,
+                "row0_overlap_count": row0_overlap,
+                "companion_column_count": len(b_set),
+                "current_overlap_count": cur_overlap,
+            }
+        return None
+
+    banner_real = _check_banner_row(real_df, list(synth_eval_df.columns), "real")
+    banner_synth = _check_banner_row(synth_eval_df, list(real_df.columns), "synthetic")
+    banner_hit = banner_real or banner_synth
+    if banner_hit:
+        findings.append(ValidationFinding(
+            id="finding_case15_banner_header_row",
+            case_number=15,
+            case_title="Potential Misplaced Column Header Row",
+            severity=SEVERITY_WARNING,
+            affected_dataset=banner_hit["role"],
+            affected_columns=[],
+            evidence=banner_hit,
+            affected_analyses=[MODULE_GLOBAL_FIDELITY, MODULE_LOCAL_REALITY_COVERAGE, MODULE_AUTHENTICITY_GAP],
+            explanation=(
+                f"Row 1 of the {banner_hit['role']} dataset matches {banner_hit['row0_overlap_count']}/{banner_hit['companion_column_count']} "
+                "column names in the companion dataset (current header matches only "
+                f"{banner_hit['current_overlap_count']}). Use header_row=1 if row 0 is a banner/metadata row."
+            ),
+            available_actions=["promote_header_row"],
+            plain_title="Column names appear to be in the first data row",
+            what_observed=(
+                f"Row 1 of your {banner_hit['role']} file matches {banner_hit['row0_overlap_count']} of "
+                f"{banner_hit['companion_column_count']} columns in the other dataset."
+            ),
+            why_it_matters="When a spreadsheet includes an extra title or code row (e.g., X1..X23), all real headers are read as data and columns fail to align.",
+            action_state="Please review",
+            action_reason="Promoting row 1 as the header re-aligns the working dataset cleanly without altering your uploaded file.",
+            recommended_action="Confirm 'Use row 1 as header' to promote the detected header row on the working copy.",
+            technical_explanation=f"Header-row candidate detection: {banner_hit}.",
+        ))
 
     # -----------------------------------------------------------------------
     # Case 12: Real–Synthetic Exact Record Overlap

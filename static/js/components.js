@@ -2,6 +2,16 @@
  * UI Component Helpers: Table renderers, Badges, Modals
  */
 
+function escapeHtml(str) {
+  if (str === null || str === undefined) return "";
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 export function getStatusBadge(status) {
   const map = {
     "statistically_supported_missing": { label: "Missing in Synthetic", class: "badge-missing" },
@@ -14,7 +24,7 @@ export function getStatusBadge(status) {
   };
 
   const item = map[status] || { label: status, class: "badge-indeterminate" };
-  return `<span class="status-badge ${item.class}">${item.label}</span>`;
+  return `<span class="status-badge ${escapeHtml(item.class)}">${escapeHtml(item.label)}</span>`;
 }
 
 export function formatPValue(p) {
@@ -43,14 +53,14 @@ export function renderLocalGapsTable(items, tbodyEl, onRowClick) {
     const dimBadge = item.dimension === 1 ? "1D" : "2D";
 
     return `
-      <tr data-id="${item.id}">
+      <tr data-id="${escapeHtml(item.id)}">
         <td><span style="font-weight: 600; font-size: 0.75rem; padding: 2px 6px; background: #e2e8f0; border-radius: 3px;">${dimBadge}</span></td>
-        <td style="font-weight: 500;">${item.description}</td>
+        <td style="font-weight: 500;">${escapeHtml(item.description)}</td>
         <td>${getStatusBadge(item.status)}</td>
-        <td class="num">${item.reference_count} / ${item.synthetic_count}</td>
-        <td class="num" style="font-family: var(--font-mono);">${ciStr}</td>
-        <td class="num" style="font-weight: 600;">${rrStr}</td>
-        <td class="num">${formatPValue(item.gap_p_value_adjusted_bh)}</td>
+        <td class="num">${Number(item.reference_count || 0)} / ${Number(item.synthetic_count || 0)}</td>
+        <td class="num" style="font-family: var(--font-mono);">${escapeHtml(ciStr)}</td>
+        <td class="num" style="font-weight: 600;">${escapeHtml(rrStr)}</td>
+        <td class="num">${escapeHtml(formatPValue(item.gap_p_value_adjusted_bh))}</td>
       </tr>
     `;
   }).join("");
@@ -85,8 +95,8 @@ export function openDrawer(item) {
   content.innerHTML = `
     <div class="detail-item">
       <div class="detail-label">Group</div>
-      <div class="detail-value" style="font-size: 1.05rem; font-weight: 700;">${item.description}</div>
-      <div style="font-size: 0.78rem; color: var(--text-subtle); margin-top: 2px;">${item.dimension}-column group</div>
+      <div class="detail-value" style="font-size: 1.05rem; font-weight: 700;">${escapeHtml(item.description)}</div>
+      <div style="font-size: 0.78rem; color: var(--text-subtle); margin-top: 2px;">${Number(item.dimension || 1)}-column group</div>
     </div>
 
     <div class="detail-item">
@@ -119,7 +129,7 @@ export function openDrawer(item) {
     <div class="detail-item">
       <div class="detail-label">Summary</div>
       <div style="font-size: 0.88rem; line-height: 1.5; color: var(--text-main); background: #f2efe8; padding: 12px; border-radius: 6px; border-left: 3px solid var(--primary);">
-        ${item.interpretation || 'No additional notes.'}
+        ${escapeHtml(item.interpretation || 'No additional notes.')}
       </div>
     </div>
 
