@@ -3117,15 +3117,32 @@ canvas {
   .m4v-banner {
     flex-direction: column;
     align-items: flex-start;
+    padding: 15px 18px;
   }
   .m4v-banner-stats {
     width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     border-top: 1px solid rgba(18, 69, 50, 0.14);
     padding-top: 10px;
+    flex-shrink: 1;
+    min-width: 0;
+  }
+  .m4v-stat {
+    min-width: 0;
+    padding: 2px 8px;
+  }
+  .m4v-stat-lbl {
+    white-space: normal;
+    text-align: center;
+    line-height: 1.25;
   }
   .m4v-stat:first-child {
     border-left: none;
     padding-left: 0;
+  }
+  .m4v-stat:last-child {
+    padding-right: 0;
   }
   .m4v-metric-grid,
   .m4v-obs {
@@ -3140,6 +3157,15 @@ canvas {
   .m4v-insight-box {
     flex-direction: column;
     align-items: flex-start;
+  }
+}
+
+@media (max-width: 359px) {
+  .m4v-stat-val {
+    font-size: 1.08rem;
+  }
+  .m4v-stat {
+    padding: 2px 4px;
   }
 }
 
