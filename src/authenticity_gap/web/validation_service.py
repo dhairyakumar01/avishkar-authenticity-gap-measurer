@@ -126,8 +126,11 @@ def evaluate_dataset_validation(
     excluded_columns = set(excluded_columns or [])
     type_conversions = type_conversions or {}
 
-    # Apply active mappings to synthetic copy for evaluation
-    synth_eval_df = synth_df.copy()
+    # Avoid copying the full synthetic DataFrame when no renaming/type conversion is requested
+    if column_mapping or type_conversions:
+        synth_eval_df = synth_df.copy()
+    else:
+        synth_eval_df = synth_df
     if column_mapping:
         rename_dict = {synth_col: real_col for synth_col, real_col in column_mapping.items() if synth_col in synth_eval_df.columns}
         synth_eval_df = synth_eval_df.rename(columns=rename_dict)
@@ -408,12 +411,17 @@ def evaluate_dataset_validation(
                 "synthetic_null_rate": round(sn / len(synth_eval_df), 4),
             })
 
+    total_real_nulls = sum(c["reference_nulls"] for c in null_cols)
+    total_synth_nulls = sum(c["synthetic_nulls"] for c in null_cols)
+    common_set = set(common_cols)
+    extra_real_cols = [c for c in real_df.columns if c not in common_set]
+    extra_synth_cols = [c for c in synth_eval_df.columns if c not in common_set]
+    report_real_nulls = total_real_nulls + (int(real_df[extra_real_cols].isna().sum().sum()) if extra_real_cols else 0)
+    report_synth_nulls = total_synth_nulls + (int(synth_eval_df[extra_synth_cols].isna().sum().sum()) if extra_synth_cols else 0)
     if null_cols:
         high_nulls = [c for c in null_cols if c["reference_null_rate"] > 0.20 or c["synthetic_null_rate"] > 0.20]
         severity = SEVERITY_WARNING if high_nulls else SEVERITY_INFORMATIONAL
-        total_real_nulls = sum(c["reference_nulls"] for c in null_cols)
         total_real_cells = max(1, len(real_df) * len(real_cols))
-        total_synth_nulls = sum(c["synthetic_nulls"] for c in null_cols)
         total_synth_cells = max(1, len(synth_eval_df) * len(synth_cols))
         findings.append(ValidationFinding(
             id="finding_case5_missing_values",
@@ -443,10 +451,16 @@ def evaluate_dataset_validation(
         ))
 
     # -----------------------------------------------------------------------
-    # Case 6: Duplicate Rows
+    # Case 6: Duplicate Rows (reuse precomputed profile counts when unaltered; scan at most once)
     # -----------------------------------------------------------------------
-    real_dups = int(real_df.duplicated().sum())
-    synth_dups = int(synth_eval_df.duplicated().sum())
+    if real_profile is not None and hasattr(real_profile, "duplicate_row_count") and not excluded_columns:
+        real_dups = int(real_profile.duplicate_row_count)
+    else:
+        real_dups = int(real_df.duplicated().sum())
+    if synth_profile is not None and hasattr(synth_profile, "duplicate_row_count") and not column_mapping and not type_conversions and not excluded_columns:
+        synth_dups = int(synth_profile.duplicate_row_count)
+    else:
+        synth_dups = int(synth_eval_df.duplicated().sum())
     if real_dups > 0 or synth_dups > 0:
         real_dup_pct = (real_dups / max(1, len(real_df))) * 100
         synth_dup_pct = (synth_dups / max(1, len(synth_eval_df))) * 100
@@ -921,6 +935,10 @@ def evaluate_dataset_validation(
         reference_metadata=reference_metadata,
         column_mapping=column_mapping,
         excluded_columns=list(excluded_columns),
+        real_missing_count=report_real_nulls,
+        synth_missing_count=report_synth_nulls,
+        real_dup_count=real_dups,
+        synth_dup_count=synth_dups,
         type_conversions=type_conversions,
     )
 
@@ -951,13 +969,19 @@ def _evaluate_exact_record_overlap(
         }
 
     try:
-        # Memory-efficient exact overlap via vectorized 64-bit SipHash pre-filtering
-        # followed by exact tuple confirmation only on hash-matched candidates.
-        # Avoids materializing millions of Python string tuples in RAM (fixes 512 MB OOM).
-        real_sub = real_df[common_cols].astype(str)
-        synth_sub = synth_df[common_cols].astype(str)
-        real_hashes = pd.util.hash_pandas_object(real_sub, index=False).to_numpy()
-        synth_hashes = pd.util.hash_pandas_object(synth_sub, index=False).to_numpy()
+        # Memory-efficient exact overlap via incremental column-by-column 64-bit SipHash
+        # (avoids allocating two full .astype(str) DataFrame copies on wide/large datasets).
+        n_r = len(real_df)
+        n_s = len(synth_df)
+        real_hashes = np.zeros(n_r, dtype=np.uint64)
+        synth_hashes = np.zeros(n_s, dtype=np.uint64)
+        _mix = np.uint64(0x9E3779B97F4A7C15)
+        with np.errstate(over="ignore"):
+            for col in common_cols:
+                r_col_h = pd.util.hash_pandas_object(real_df[col].astype(str), index=False).to_numpy(dtype=np.uint64)
+                s_col_h = pd.util.hash_pandas_object(synth_df[col].astype(str), index=False).to_numpy(dtype=np.uint64)
+                real_hashes = (real_hashes * _mix) ^ r_col_h
+                synth_hashes = (synth_hashes * _mix) ^ s_col_h
         real_hash_set = set(real_hashes.tolist())
 
         candidate_positions = [
@@ -970,12 +994,12 @@ def _evaluate_exact_record_overlap(
             real_match_positions = [
                 pos for pos, h in enumerate(real_hashes.tolist()) if h in cand_hash_set
             ]
-            real_tuple_set = {tuple(x) for x in real_sub.iloc[real_match_positions].to_numpy()}
-            match_count = sum(
-                1 for row in synth_sub.iloc[candidate_positions].to_numpy()
-                if tuple(row) in real_tuple_set
-            )
-        del real_sub, synth_sub, real_hashes, synth_hashes, real_hash_set
+            real_sub_m = real_df.iloc[real_match_positions][common_cols].astype(str).to_numpy()
+            synth_sub_m = synth_df.iloc[candidate_positions][common_cols].astype(str).to_numpy()
+            real_tuple_set = {tuple(x) for x in real_sub_m}
+            match_count = sum(1 for row in synth_sub_m if tuple(row) in real_tuple_set)
+            del real_sub_m, synth_sub_m, real_tuple_set
+        del real_hashes, synth_hashes, real_hash_set
         synth_len = max(1, len(synth_df))
         real_len = max(1, len(real_df))
 
@@ -1049,6 +1073,10 @@ def _compile_validation_report(
     reference_metadata: Optional[Dict[str, Any]] = None,
     column_mapping: Optional[Dict[str, str]] = None,
     excluded_columns: Optional[List[str]] = None,
+    real_missing_count: Optional[int] = None,
+    synth_missing_count: Optional[int] = None,
+    real_dup_count: Optional[int] = None,
+    synth_dup_count: Optional[int] = None,
     type_conversions: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """
@@ -1149,6 +1177,11 @@ def _compile_validation_report(
     if not ref_meta.get("measurement_units"):
         unavailable_fields.append("measurement_units")
 
+    r_missing = int(real_missing_count) if real_missing_count is not None else int(real_df.isna().sum().sum())
+    s_missing = int(synth_missing_count) if synth_missing_count is not None else int(synth_df.isna().sum().sum())
+    r_dups = int(real_dup_count) if real_dup_count is not None else int(real_df.duplicated().sum())
+    s_dups = int(synth_dup_count) if synth_dup_count is not None else int(synth_df.duplicated().sum())
+
     reference_reality = {
         "domain": domain,
         "source": ref_meta.get("source") or src_info.get("source") or "Direct User Upload",
@@ -1160,8 +1193,8 @@ def _compile_validation_report(
         "observed_facts": {
             "row_count": len(real_df),
             "column_count": len(real_df.columns),
-            "total_missing_cells": int(real_df.isna().sum().sum()),
-            "duplicate_row_count": int(real_df.duplicated().sum()),
+            "total_missing_cells": r_missing,
+            "duplicate_row_count": r_dups,
             "inferred_types": {str(c): str(real_df[c].dtype) for c in real_df.columns},
         },
         "unavailable_fields": unavailable_fields,
@@ -1240,11 +1273,11 @@ def _compile_validation_report(
             "column_count": len(real_df.columns),
             "columns": list(real_df.columns),
             "columns_count": len(real_df.columns),
-            "total_missing_cells": int(real_df.isna().sum().sum()),
-            "explicit_nulls": int(real_df.isna().sum().sum()),
-            "duplicate_row_count": int(real_df.duplicated().sum()),
-            "duplicate_rows": int(real_df.duplicated().sum()),
-            "duplicates": int(real_df.duplicated().sum()),
+            "total_missing_cells": r_missing,
+            "explicit_nulls": r_missing,
+            "duplicate_row_count": r_dups,
+            "duplicate_rows": r_dups,
+            "duplicates": r_dups,
             "inferred_types": {str(c): str(real_df[c].dtype) for c in real_df.columns},
         },
         synth_profile_summary={
@@ -1253,11 +1286,11 @@ def _compile_validation_report(
             "column_count": len(synth_df.columns),
             "columns": list(synth_df.columns),
             "columns_count": len(synth_df.columns),
-            "total_missing_cells": int(synth_df.isna().sum().sum()),
-            "explicit_nulls": int(synth_df.isna().sum().sum()),
-            "duplicate_row_count": int(synth_df.duplicated().sum()),
-            "duplicate_rows": int(synth_df.duplicated().sum()),
-            "duplicates": int(synth_df.duplicated().sum()),
+            "total_missing_cells": s_missing,
+            "explicit_nulls": s_missing,
+            "duplicate_row_count": s_dups,
+            "duplicate_rows": s_dups,
+            "duplicates": s_dups,
             "inferred_types": {str(c): str(synth_df[c].dtype) for c in synth_df.columns},
         },
         next_action=next_action,

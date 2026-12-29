@@ -2,6 +2,13 @@
  * API Client Module: Centralized HTTP communication with Flask backend
  */
 
+function _nonJsonErrorMessage(status) {
+  if (status === 502 || status === 503 || status === 504) {
+    return `Server timed out or ran out of memory (HTTP ${status}). Try reducing group depth to "1-Column Groups Only" or excluding ID/high-cardinality columns, then retry.`;
+  }
+  return `HTTP error ${status}: Server returned non-JSON response.`;
+}
+
 export const API = {
   async get(url, params = {}) {
     const query = new URLSearchParams();
@@ -41,7 +48,7 @@ export const API = {
         resJson = await response.json();
       } catch (jsonErr) {
         if (!response.ok) {
-          throw new Error(`HTTP error ${response.status}: Server returned non-JSON response.`);
+          throw new Error(_nonJsonErrorMessage(response.status));
         }
         throw new Error(`Malformed JSON response from server (${response.status}): ${jsonErr.message}`);
       }
@@ -69,7 +76,7 @@ export const API = {
         resJson = await response.json();
       } catch (jsonErr) {
         if (!response.ok) {
-          throw new Error(`HTTP error ${response.status}: Server returned non-JSON response.`);
+          throw new Error(_nonJsonErrorMessage(response.status));
         }
         throw new Error(`Malformed JSON response from server (${response.status}): ${jsonErr.message}`);
       }

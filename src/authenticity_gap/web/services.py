@@ -1500,11 +1500,37 @@ def execute_audit_analysis(
                 "Please configure column mappings or select matching datasets."
             )
 
-        # Enforce validation hard blockers server-side (prevents bypassing e.g. N < 30 via API)
-        # Respects opt-in sentinel_tokens so resolved Case 14 warnings never silently reappear (FIN-03).
+        # Enforce validation hard blockers server-side (prevents bypassing e.g. N < 30 via API).
+        # Reuse cached validation_report only when it matches the exact current dataset version,
+        # target column, and harmonization state; otherwise re-evaluate.
         if session.get("real_df") is not None and session.get("synth_df") is not None:
-            vr = _evaluate_session_validation(session, target_column=target_column)
-            session["validation_report"] = vr
+            vr = session.get("validation_report")
+            eff_target = target_column if target_column is not None else (session.get("config") or {}).get("target_column")
+            def _norm_target(val: Any) -> Optional[str]:
+                if val is None:
+                    return None
+                s = str(val).strip()
+                return None if (not s or s == "None specified") else s
+
+            vr_valid_cache = False
+            if (
+                isinstance(vr, dict)
+                and not column_mapping
+                and "harmonization_summary" in vr
+                and "reference_reality" in vr
+            ):
+                vr_hs = vr.get("harmonization_summary") or {}
+                vr_rr = vr.get("reference_reality") or {}
+                vr_valid_cache = (
+                    vr.get("dataset_version") == session.get("dataset_version", 1)
+                    and _norm_target(vr_rr.get("target_column")) == _norm_target(eff_target)
+                    and (vr_hs.get("column_mapping") or {}) == (session.get("column_mapping") or {})
+                    and set(vr_hs.get("excluded_columns") or []) == set(session.get("excluded_columns") or [])
+                    and (vr_hs.get("type_conversions") or {}) == (session.get("type_conversions") or {})
+                )
+            if not vr_valid_cache:
+                vr = _evaluate_session_validation(session, target_column=target_column)
+                session["validation_report"] = vr
             hard_blockers = [
                 f for f in (vr.get("findings") or [])
                 if f.get("severity") == "hard_blocker" and f.get("status") != "resolved"
@@ -1516,8 +1542,8 @@ def execute_audit_analysis(
                 ) or "Unresolved validation hard blocker(s)."
                 raise ValueError(f"Audit blocked by unresolved validation hard blocker(s): {reasons}")
 
-        real_eval = harmonized_real[aligned_cols].copy()
-        synth_eval = harmonized_synth[aligned_cols].copy()
+        real_eval = harmonized_real if aligned_cols == list(harmonized_real.columns) else harmonized_real[aligned_cols]
+        synth_eval = harmonized_synth if aligned_cols == list(harmonized_synth.columns) else harmonized_synth[aligned_cols]
 
         # Validate dataset compatibility on aligned comparison features
         validate_dataset_compatibility(real_eval, synth_eval)
@@ -1567,13 +1593,21 @@ def execute_audit_analysis(
             num_quantiles=4,
         )
 
-        # 3. Mine Candidate Subgroups strictly on discovery data (confirmation data untouched)
+        # 3. Mine Candidate Subgroups strictly on discovery data (confirmation data untouched).
+        # Apply general adaptive guards (no hardcoded column names) to prevent ID/high-cardinality explosion.
         session["progress"] = {"stage": "Mining 1D marginals & 2D candidate conjunction slices...", "pct": 55}
+        _max_candidates_budget = 6000
+        _max_pair_card = 50
+        _mining_diag: Dict[str, Any] = {}
         candidates = mine_candidate_subgroups(
             train_df=real_discovery,
             schema=schema,
             max_dimension=max_dimension,
             min_training_support=min_support,
+            max_pair_cardinality=_max_pair_card,
+            skip_id_like_categoricals=True,
+            max_candidates=_max_candidates_budget,
+            diagnostics=_mining_diag,
         )
 
         # 4. Evaluate Local Authenticity Gaps on confirmation partition (or exploratory in-sample)
@@ -1588,6 +1622,39 @@ def execute_audit_analysis(
             equivalence_margin_delta=equivalence_delta,
             fdr_q_level=0.05,
         )
+        _skipped_id_cols = _mining_diag.get("skipped_id_cols") or []
+        _skipped_pair_cols = _mining_diag.get("skipped_pair_cols") or []
+        _skipped_huge_pairs = int(_mining_diag.get("skipped_huge_pairs") or 0)
+        if _skipped_id_cols:
+            local_report.warnings.append(
+                f"Skipped {len(_skipped_id_cols)} near-unique ID/timestamp/text column(s) from subgroup mining "
+                f"({', '.join(_skipped_id_cols[:5])}{'...' if len(_skipped_id_cols) > 5 else ''}) "
+                "because nearly every row is unique."
+            )
+        if _skipped_pair_cols:
+            local_report.warnings.append(
+                f"Excluded {len(_skipped_pair_cols)} high-cardinality column(s) (>{_max_pair_card} categories) "
+                f"from 2D pairwise conjunctions ({', '.join(_skipped_pair_cols[:5])}{'...' if len(_skipped_pair_cols) > 5 else ''}); "
+                "1D checks remain included."
+            )
+        if _skipped_huge_pairs > 0:
+            local_report.warnings.append(
+                f"Skipped {_skipped_huge_pairs} pairwise column combination(s) whose cartesian product exceeded 1,000,000 cells."
+            )
+        if _mining_diag.get("budget_applied"):
+            _total_before = int(_mining_diag.get("total_before_budget") or len(candidates))
+            _kept = int(_mining_diag.get("kept_candidates") or len(candidates))
+            _dim1_dropped = int(_mining_diag.get("dim1_dropped") or 0)
+            if _dim1_dropped > 0:
+                local_report.warnings.append(
+                    f"Candidate subgroup budget applied: evaluated {_kept:,} of {_total_before:,} candidates "
+                    f"(highest-support 1D marginals kept; {_dim1_dropped:,} lower-support 1D marginals and all 2D/3D slices omitted)."
+                )
+            else:
+                local_report.warnings.append(
+                    f"Candidate subgroup budget applied: evaluated {_kept:,} of {_total_before:,} candidates "
+                    "(all 1D marginals kept; remaining budget filled with highest-support 2D/3D slices)."
+                )
         if not is_independent_confirmation:
             local_report.warnings.insert(
                 0,

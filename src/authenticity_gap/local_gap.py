@@ -776,6 +776,10 @@ def mine_candidate_subgroups(
     min_training_support: int = 30,
     feature_columns: Optional[List[str]] = None,
     target_3d_features: Optional[List[str]] = None,
+    max_pair_cardinality: Optional[int] = None,
+    skip_id_like_categoricals: bool = False,
+    max_candidates: Optional[int] = None,
+    diagnostics: Optional[Dict[str, Any]] = None,
 ) -> List[SubgroupDefinition]:
     """
     Mine candidate subgroups strictly from training data satisfying support bounds.
@@ -794,6 +798,17 @@ def mine_candidate_subgroups(
         Subset of features to mine. If None, uses all categorical and binned numerical columns.
     target_3d_features : Optional[List[str]]
         Optional list of feature names to form targeted 3-way conjunctions without explosion.
+    max_pair_cardinality : Optional[int], default None
+        If set, excludes categorical columns with more unique values than this from 2D pairing.
+    skip_id_like_categoricals : bool, default False
+        If True, excludes near-unique ID/timestamp/free-text categorical columns
+        (nunique > 100 and nunique / n_train > 0.50) from subgroup mining.
+    max_candidates : Optional[int], default None
+        If set and total mined candidates exceed this budget, keeps the highest
+        training-support candidates (preserving 1D marginals first) to bound compute & RAM.
+    diagnostics : Optional[Dict[str, Any]], default None
+        Optional mutable dict populated with exact counts/columns skipped or truncated
+        during mining so callers can report warnings matching actual execution.
     """
     transformed = schema.transform(train_df)
     n_train = len(transformed)
@@ -813,16 +828,29 @@ def mine_candidate_subgroups(
     else:
         mine_cols = raw_cat_cols + binned_cols
 
-    candidates: List[SubgroupDefinition] = []
-    seen_ids = set()
-
     # Pre-extract category arrays and integer codes for all mine_cols for vectorized counting
     col_cats: Dict[str, list] = {}
     col_codes: Dict[str, np.ndarray] = {}
+    filtered_mine_cols: List[str] = []
+    skipped_id_cols: List[str] = []
     for col in mine_cols:
         cat_type = pd.Categorical(transformed[col])
+        n_uniq = len(cat_type.categories)
+        is_raw_cat = col in raw_cat_cols
+        if skip_id_like_categoricals and is_raw_cat and n_train > 0:
+            if n_uniq > 100 and (n_uniq / n_train) > 0.50:
+                skipped_id_cols.append(col)
+                continue
         col_cats[col] = list(cat_type.categories)
         col_codes[col] = cat_type.codes
+        filtered_mine_cols.append(col)
+    mine_cols = filtered_mine_cols
+
+    skipped_pair_cols: List[str] = []
+    skipped_huge_pairs = 0
+
+    candidates: List[SubgroupDefinition] = []
+    seen_ids = set()
 
     # 1. Dimension 1: Marginal Subgroups
     for col in mine_cols:
@@ -858,7 +886,13 @@ def mine_candidate_subgroups(
 
     # 2. Dimension 2: Pairwise Feature Conjunctions
     if max_dimension >= 2:
-        col_pairs = list(itertools.combinations(mine_cols, 2))
+        pair_cols = []
+        for col in mine_cols:
+            if max_pair_cardinality is not None and col in raw_cat_cols and len(col_cats[col]) > max_pair_cardinality:
+                skipped_pair_cols.append(col)
+                continue
+            pair_cols.append(col)
+        col_pairs = list(itertools.combinations(pair_cols, 2))
         for col1, col2 in col_pairs:
             # Skip pairing a raw numerical column with its own binned version
             if col1.replace("_binned", "") == col2.replace("_binned", ""):
@@ -869,6 +903,9 @@ def mine_candidate_subgroups(
             k1 = len(cats1)
             k2 = len(cats2)
             if k1 == 0 or k2 == 0:
+                continue
+            if (k1 * k2) > 1_000_000:
+                skipped_huge_pairs += 1
                 continue
 
             codes1 = col_codes[col1]
@@ -947,6 +984,34 @@ def mine_candidate_subgroups(
                                     training_prevalence=float(cnt / n_train),
                                 )
                             )
+
+    total_before_budget = len(candidates)
+    budget_applied = False
+    dim1_dropped = 0
+    if max_candidates is not None and len(candidates) > max_candidates:
+        budget_applied = True
+        # Preserve all 1D marginals first, then prioritize highest-support higher-dim candidates
+        dim1 = [c for c in candidates if c.dimension == 1]
+        higher = [c for c in candidates if c.dimension > 1]
+        higher.sort(key=lambda c: (-int(c.training_count), c.subgroup_id))
+        remaining = max(0, max_candidates - len(dim1))
+        if remaining > 0:
+            candidates = dim1 + higher[:remaining]
+        else:
+            dim1_dropped = max(0, len(dim1) - max_candidates)
+            dim1.sort(key=lambda c: (-int(c.training_count), c.subgroup_id))
+            candidates = dim1[:max_candidates]
+
+    if diagnostics is not None:
+        diagnostics.update({
+            "skipped_id_cols": skipped_id_cols,
+            "skipped_pair_cols": skipped_pair_cols,
+            "skipped_huge_pairs": skipped_huge_pairs,
+            "total_before_budget": total_before_budget,
+            "budget_applied": budget_applied,
+            "kept_candidates": len(candidates),
+            "dim1_dropped": dim1_dropped,
+        })
 
     return candidates
 
