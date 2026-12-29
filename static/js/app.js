@@ -2907,32 +2907,63 @@ async function handleRunAudit() {
     events: []
   }, 0, "RUNNING");
 
-  const progressInterval = setInterval(async () => {
+  let elapsedTimer = setInterval(() => {
+    if (!State.isAuditRunning) return;
     const elapsedSec = (Date.now() - auditStartTime) / 1000;
     const elapsedEl = document.getElementById("auditElapsedCounter");
     if (elapsedEl) elapsedEl.textContent = `${elapsedSec.toFixed(1)}s elapsed`;
-
-    try {
-      const statusRes = await API.getAuditStatus(ingestRes.session_id);
-      if (statusRes && statusRes.progress && State.isAuditRunning) {
-        renderLiveAuditProgress(statusRes.progress, elapsedSec, statusRes.lifecycle_state || "RUNNING");
-      }
-    } catch (_) {
-      // Do not fabricate progress percentages when status polling fails
-    }
   }, 300);
 
   try {
-    const auditRes = await API.runAudit({
+    let auditRes = await API.runAudit({
       session_id: ingestRes.session_id,
       column_mapping: Object.keys(colMapping).length > 0 ? colMapping : null,
       max_dimension: maxDim,
       min_support: minSupp,
       equivalence_delta: delta,
-      target_column: targetCol
+      target_column: targetCol,
+      async_mode: true
     });
 
-    clearInterval(progressInterval);
+    // Lightweight async polling avoids Render/edge proxy 502 timeouts on slow Free Tier audits
+    if (auditRes && (auditRes.lifecycle_state === "RUNNING" || auditRes.status === "running")) {
+      if (auditRes.progress) {
+        renderLiveAuditProgress(auditRes.progress, (Date.now() - auditStartTime) / 1000, "RUNNING");
+      }
+      let consecutiveErrors = 0;
+      const maxPollErrors = 5;
+      while (true) {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        let statusRes = null;
+        try {
+          statusRes = await API.getAuditStatus(ingestRes.session_id);
+          consecutiveErrors = 0;
+        } catch (pollErr) {
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= maxPollErrors) {
+            throw new Error(`Lost connection while monitoring audit progress: ${pollErr.message}`);
+          }
+          continue;
+        }
+        const elapsedSec = (Date.now() - auditStartTime) / 1000;
+        const lc = String(statusRes?.lifecycle_state || "").toUpperCase();
+        if (statusRes && statusRes.progress) {
+          renderLiveAuditProgress(statusRes.progress, elapsedSec, lc || "RUNNING");
+        }
+        if (lc === "COMPLETED" || statusRes?.status === "completed") {
+          auditRes = statusRes;
+          break;
+        }
+        if (lc === "FAILED" || statusRes?.status === "failed") {
+          throw new Error(statusRes?.error_message || statusRes?.progress?.stage || "Audit execution failed.");
+        }
+        if (statusRes?.status === "not_found") {
+          throw new Error("Audit session was not found on the server (the server may have restarted). Please re-upload and retry.");
+        }
+      }
+    }
+
+    clearInterval(elapsedTimer);
     const totalElapsed = (Date.now() - auditStartTime) / 1000;
 
     // Render complete real final backend telemetry (even when audit finished faster than one poll)
@@ -2992,7 +3023,7 @@ async function handleRunAudit() {
     if (subEl) subEl.textContent = "All applicable audit modules finished. Review your findings in Step 5.";
     successBanner?.classList.remove("hidden");
   } catch (err) {
-    clearInterval(progressInterval);
+    clearInterval(elapsedTimer);
     State.lastAuditOutcome = "failed";
 
     let failProgress = null;
@@ -3027,7 +3058,7 @@ async function handleRunAudit() {
     if (subEl) subEl.textContent = "Execution stopped before completion. Review the error below or retry.";
     failureBanner?.classList.remove("hidden");
   } finally {
-    clearInterval(progressInterval);
+    clearInterval(elapsedTimer);
     State.isAuditRunning = false;
     if (btnRun) btnRun.disabled = false;
     if (btnValProceed) btnValProceed.disabled = false;

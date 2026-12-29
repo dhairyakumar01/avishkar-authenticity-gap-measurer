@@ -562,8 +562,20 @@ def run_audit():
     pos_label = payload.get("positive_label")
     if pos_label == "":
         pos_label = None
+    async_mode = bool(payload.get("async_mode", False))
 
     try:
+        if async_mode:
+            status_code, res = services.start_audit_analysis_async(
+                session_id=session_id,
+                column_mapping=col_mapping,
+                max_dimension=max_dim,
+                min_support=min_supp,
+                equivalence_delta=eq_delta,
+                target_column=target_col,
+                positive_label=pos_label,
+            )
+            return jsonify(res), status_code
         with services.pin_session(session_id):
             res = services.execute_audit_analysis(
                 session_id=session_id,

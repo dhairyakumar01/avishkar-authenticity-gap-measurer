@@ -206,6 +206,9 @@ _ACTIVE_SESSION_ID: Optional[str] = None
 _SESSION_LOCK = threading.RLock()
 _SESSION_PINS: Dict[str, int] = {}
 _RELOAD_LOCKS: Dict[str, threading.Lock] = {}
+# Lightweight single-worker async audit guard (prevents concurrent heavy audits OOM-ing 512 MB hosts)
+_AUDIT_RUN_LOCK = threading.Lock()
+_ACTIVE_ASYNC_AUDIT_SESSION: Optional[str] = None
 
 
 def _acquire_pin(sid: str) -> None:
@@ -1497,10 +1500,23 @@ def execute_audit_analysis(
     if session["type"] == "benchmark":
         return {"status": "completed", "lifecycle_state": "COMPLETED", "message": "Benchmark already executed."}
 
+    _m4_initial = "waiting" if target_column else "skipped"
+    _mod_states = {
+        "statistical_similarity": "waiting",
+        "missing_patterns": "waiting",
+        "predictive_performance": _m4_initial,
+        "authenticity_gaps": "waiting",
+    }
+
+    def _set_progress(stage: str, pct: int, **extra: Any) -> None:
+        prog = {"stage": stage, "pct": pct, "modules": dict(_mod_states)}
+        prog.update(extra)
+        session["progress"] = prog
+
     session["lifecycle_state"] = "RUNNING"
     session["status"] = "running"
     session["error_message"] = None
-    session["progress"] = {"stage": "Harmonizing datasets & validating compatibility...", "pct": 10}
+    _set_progress("Harmonizing datasets & validating compatibility...", 10)
     import time as _time
     _t_audit_start = _time.monotonic()
 
@@ -1569,8 +1585,10 @@ def execute_audit_analysis(
         validate_dataset_compatibility(real_eval, synth_eval)
 
         # 1. Global Statistical Fidelity (across shared aligned features)
-        session["progress"] = {"stage": "Evaluating global statistical fidelity (Wasserstein & TVD)...", "pct": 25}
+        _mod_states["statistical_similarity"] = "running"
+        _set_progress("Evaluating global statistical fidelity (Wasserstein & TVD)...", 25)
         glob_report = evaluate_global_fidelity(real_eval, synth_eval, random_state=42)
+        _mod_states["statistical_similarity"] = "completed"
 
         # 2. Discovery vs Confirmation Split (prevents post-selection / data-snooping bias)
         min_infer_support = max(min_support, 20)
@@ -1604,7 +1622,8 @@ def execute_audit_analysis(
             split_ratio_label = "In-sample (insufficient rows for independent split)"
 
         # Fit Discretization Schema strictly on discovery data
-        session["progress"] = {"stage": "Fitting discretization schema strictly on discovery partition...", "pct": 40}
+        _mod_states["missing_patterns"] = "running"
+        _set_progress("Fitting discretization schema strictly on discovery partition...", 40)
         num_cols = real_discovery.select_dtypes(include=[np.number]).columns.tolist()
         schema = fit_discretization_schema(
             real_discovery,
@@ -1615,7 +1634,7 @@ def execute_audit_analysis(
 
         # 3. Mine Candidate Subgroups strictly on discovery data (confirmation data untouched).
         # Apply general adaptive guards (no hardcoded column names) to prevent ID/high-cardinality explosion.
-        session["progress"] = {"stage": "Mining 1D marginals & 2D candidate conjunction slices...", "pct": 55}
+        _set_progress("Mining 1D marginals & 2D candidate conjunction slices...", 50)
         _max_candidates_budget = 6000
         _max_pair_card = 50
         _mining_diag: Dict[str, Any] = {}
@@ -1631,7 +1650,7 @@ def execute_audit_analysis(
         )
 
         # 4. Evaluate Local Authenticity Gaps on confirmation partition (or exploratory in-sample)
-        session["progress"] = {"stage": f"Evaluating local authenticity gaps & Newcombe TOST across {len(candidates)} candidates...", "pct": 70}
+        _set_progress(f"Evaluating local authenticity gaps & Newcombe TOST across {len(candidates)} candidates...", 65)
         local_report = evaluate_local_gaps(
             real_reference_df=real_confirmation,
             synthetic_df=synth_eval,
@@ -1690,33 +1709,48 @@ def execute_audit_analysis(
                 "discovered solely on the discovery half; halving the reference sample reduces statistical power."
             )
 
-        # 5. Optional Downstream Utility Evaluation (prerequisite validation)
+        _mod_states["missing_patterns"] = "completed"
+        # 5. Optional Downstream Utility Evaluation (isolated so M4 failure does not discard M1-M3)
         utility_data = None
         if target_column:
+            _mod_states["predictive_performance"] = "running"
+            _set_progress(f"Evaluating downstream predictive utility for target '{target_column}'...", 78)
             if target_column not in aligned_cols:
                 utility_data = {
                     "status": "ineligible",
                     "reason": f"Target column '{target_column}' is not present in both aligned datasets.",
                 }
+                _mod_states["predictive_performance"] = "ineligible"
             elif real_eval[target_column].nunique() < 2 or synth_eval[target_column].nunique() < 2:
                 utility_data = {
                     "status": "ineligible",
                     "reason": f"Target column '{target_column}' must have at least 2 distinct classes in both datasets.",
                 }
+                _mod_states["predictive_performance"] = "ineligible"
             else:
-                utility_data = _run_utility_evaluation(
-                    real_eval,
-                    synth_eval,
-                    target_column=target_column,
-                    upstream_report=local_report,
-                    positive_label=positive_label,
-                    dataset_name=session.get("name") or session["id"],
-                )
+                try:
+                    utility_data = _run_utility_evaluation(
+                        real_eval,
+                        synth_eval,
+                        target_column=target_column,
+                        upstream_report=local_report,
+                        positive_label=positive_label,
+                        dataset_name=session.get("name") or session["id"],
+                    )
+                    u_stat = str((utility_data or {}).get("status") or "completed").lower()
+                    _mod_states["predictive_performance"] = u_stat if u_stat in ("completed", "ineligible", "skipped", "failed") else "completed"
+                except Exception as m4_exc:
+                    utility_data = {
+                        "status": "failed",
+                        "reason": f"Predictive utility evaluation failed: {m4_exc}",
+                    }
+                    _mod_states["predictive_performance"] = "failed"
         else:
             utility_data = {
                 "status": "skipped",
                 "reason": "No target column specified (unsupervised audit).",
             }
+            _mod_states["predictive_performance"] = "skipped"
 
         # Structure and serialize results (including explicit discovery/confirmation provenance)
         primary_rep_dict = local_report.to_dict()
@@ -1750,6 +1784,8 @@ def execute_audit_analysis(
         session["local_reality_coverage_cache"] = lrc_findings
 
         # Precompute and cache Module 3 (Authenticity Gap Quantification) findings
+        _mod_states["authenticity_gaps"] = "running"
+        _set_progress("Quantifying authenticity gaps & statistical evidence...", 88)
         from authenticity_gap.gap_quantification import quantify_authenticity_gaps
         domain = session.get("domain", "General")
         agq_findings = quantify_authenticity_gaps(
@@ -1769,12 +1805,8 @@ def execute_audit_analysis(
         agq_findings["confirmation_row_count"] = int(len(real_confirmation))
         agq_findings["split_ratio"] = split_ratio_label
         session["gap_quantification_cache"] = agq_findings
+        _mod_states["authenticity_gaps"] = "completed"
 
-        session["status"] = "completed"
-        session["lifecycle_state"] = "COMPLETED"
-        session["duration_seconds"] = round(_time.monotonic() - _t_audit_start, 2)
-        session["error_message"] = None
-        session["progress"] = {"stage": "Audit completed! Persisted to disk.", "pct": 100}
         resolved_pos_label = (
             utility_data.get("positive_class")
             if isinstance(utility_data, dict) and utility_data.get("positive_class") is not None
@@ -1787,12 +1819,21 @@ def execute_audit_analysis(
             "target_column": target_column,
             "positive_label": resolved_pos_label,
         }
+        session["duration_seconds"] = round(_time.monotonic() - _t_audit_start, 2)
+        session["error_message"] = None
 
-        # ONLY NOW activate this completed custom session
+        # Mark COMPLETED and persist so session.json always records COMPLETED;
+        # get_audit_status() waits to surface COMPLETED until _ACTIVE_ASYNC_AUDIT_SESSION
+        # is released right after persist_audit_session(), eliminating both races.
+        global _ACTIVE_ASYNC_AUDIT_SESSION
         set_active_session_id(session_id)
-
-        # Persist completed audit session & scientific reports to disk
+        session["status"] = "completed"
+        session["lifecycle_state"] = "COMPLETED"
+        _set_progress("Audit completed! Persisted to disk.", 100)
         persist_audit_session(session_id)
+        with _AUDIT_RUN_LOCK:
+            if _ACTIVE_ASYNC_AUDIT_SESSION == session_id:
+                _ACTIVE_ASYNC_AUDIT_SESSION = None
         import gc as _gc_done
         _gc_done.collect()
         _evict_lru_session_dataframes(protect_ids={session_id})
@@ -1801,14 +1842,18 @@ def execute_audit_analysis(
             "status": "completed",
             "lifecycle_state": "COMPLETED",
             "evaluated_subgroups": len(candidates),
+            "progress": session["progress"],
             "kpis": get_overview_kpis(session_id),
         }
     except Exception as e:
         _invalidate_session_outputs(session)
-        session["status"] = "failed"
-        session["lifecycle_state"] = "FAILED"
         session["progress"] = {"stage": f"Audit failed: {str(e)}", "pct": 100}
         session["error_message"] = str(e)
+        with _AUDIT_RUN_LOCK:
+            if _ACTIVE_ASYNC_AUDIT_SESSION == session_id:
+                _ACTIVE_ASYNC_AUDIT_SESSION = None
+        session["status"] = "failed"
+        session["lifecycle_state"] = "FAILED"
         try:
             persist_audit_session(session_id)
         except Exception as persist_err:
@@ -1816,28 +1861,153 @@ def execute_audit_analysis(
         raise
 
 
-def get_audit_status(session_id: Optional[str] = None) -> Dict[str, Any]:
-    """Retrieve execution status, lifecycle state, and progress for the given or active session."""
+def start_audit_analysis_async(
+    session_id: str,
+    column_mapping: Optional[Dict[str, str]] = None,
+    max_dimension: int = 2,
+    min_support: int = 10,
+    equivalence_delta: float = 0.015,
+    target_column: Optional[str] = None,
+    positive_label: Optional[Any] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """
+    Launch execute_audit_analysis on a single daemon thread so HTTP requests return
+    immediately (202 Accepted) and never hit edge-proxy timeouts on constrained hosts.
+    Enforces a single concurrent background audit to protect 512 MB containers from OOM.
+    """
+    global _ACTIVE_ASYNC_AUDIT_SESSION
     session = get_session(session_id)
     if not session:
-        return {
+        raise ValueError(f"Session '{session_id}' not found.")
+    if session.get("type") == "benchmark":
+        return 200, {
+            "status": "completed",
+            "lifecycle_state": "COMPLETED",
+            "message": "Benchmark already executed.",
             "session_id": session_id,
+            "kpis": get_overview_kpis(session_id),
+        }
+
+    with _AUDIT_RUN_LOCK:
+        if _ACTIVE_ASYNC_AUDIT_SESSION == session_id:
+            return 202, {
+                "status": "running",
+                "lifecycle_state": "RUNNING",
+                "session_id": session_id,
+                "async": True,
+                "progress": session.get("progress") or {"stage": "Audit running...", "pct": 5},
+            }
+        if _ACTIVE_ASYNC_AUDIT_SESSION is not None:
+            return 409, {
+                "error": True,
+                "message": "Another audit is currently running on this server. Please wait for it to finish and retry.",
+            }
+        _ACTIVE_ASYNC_AUDIT_SESSION = session_id
+
+    initial_progress = {
+        "stage": "Starting authenticity-gap audit...",
+        "pct": 5,
+        "modules": {
+            "statistical_similarity": "waiting",
+            "missing_patterns": "waiting",
+            "predictive_performance": "waiting" if target_column else "skipped",
+            "authenticity_gaps": "waiting",
+        },
+    }
+    session["lifecycle_state"] = "RUNNING"
+    session["status"] = "running"
+    session["error_message"] = None
+    session["progress"] = initial_progress
+
+    def _worker() -> None:
+        global _ACTIVE_ASYNC_AUDIT_SESSION
+        try:
+            with pin_session(session_id):
+                execute_audit_analysis(
+                    session_id=session_id,
+                    column_mapping=column_mapping,
+                    max_dimension=max_dimension,
+                    min_support=min_support,
+                    equivalence_delta=equivalence_delta,
+                    target_column=target_column,
+                    positive_label=positive_label,
+                )
+        except Exception as exc:
+            # execute_audit_analysis normally records FAILED; ensure state never sticks at RUNNING
+            with _SESSION_LOCK:
+                s = _AUDIT_SESSIONS.get(session_id)
+                if s is not None and s.get("lifecycle_state") == "RUNNING":
+                    s["status"] = "failed"
+                    s["lifecycle_state"] = "FAILED"
+                    s["error_message"] = str(exc)
+                    s["progress"] = {"stage": f"Audit failed: {exc}", "pct": 100}
+        finally:
+            with _AUDIT_RUN_LOCK:
+                if _ACTIVE_ASYNC_AUDIT_SESSION == session_id:
+                    _ACTIVE_ASYNC_AUDIT_SESSION = None
+
+    thread = threading.Thread(target=_worker, name=f"avishkar-audit-{session_id}", daemon=True)
+    try:
+        thread.start()
+    except Exception:
+        with _AUDIT_RUN_LOCK:
+            if _ACTIVE_ASYNC_AUDIT_SESSION == session_id:
+                _ACTIVE_ASYNC_AUDIT_SESSION = None
+        raise
+
+    return 202, {
+        "status": "running",
+        "lifecycle_state": "RUNNING",
+        "session_id": session_id,
+        "async": True,
+        "progress": initial_progress,
+    }
+
+
+def get_audit_status(session_id: Optional[str] = None) -> Dict[str, Any]:
+    """Retrieve execution status, lifecycle state, and progress without blocking an in-flight audit."""
+    sid = session_id or get_active_session_id()
+    # Fast in-memory lookup avoids LRU disk reload contention while a worker thread is running
+    with _SESSION_LOCK:
+        session = _AUDIT_SESSIONS.get(sid) if sid else None
+    if session is None:
+        session = get_session(sid)
+    if not session:
+        return {
+            "session_id": sid,
             "status": "not_found",
             "lifecycle_state": "EMPTY",
             "progress": {"pct": 0, "stage": "No active session"},
         }
-    return {
+    lifecycle = session.get("lifecycle_state", "EMPTY")
+    status = session.get("status", "pending")
+    progress = session.get("progress", {
+        "pct": 100 if status == "completed" else 0,
+        "stage": "Ready" if status != "failed" else session.get("error_message", "Failed")
+    })
+    # Keep reporting RUNNING until the async worker finishes persisting and releases its slot
+    with _AUDIT_RUN_LOCK:
+        still_active_async = (_ACTIVE_ASYNC_AUDIT_SESSION == session["id"])
+    if still_active_async and lifecycle == "COMPLETED":
+        lifecycle = "RUNNING"
+        status = "running"
+        progress = {**(progress if isinstance(progress, dict) else {}), "pct": 98, "stage": "Saving audit results to disk..."}
+    resp: Dict[str, Any] = {
         "session_id": session["id"],
         "name": session.get("name", session["id"]),
-        "status": session.get("status", "pending"),
-        "lifecycle_state": session.get("lifecycle_state", "EMPTY"),
-        "progress": session.get("progress", {
-            "pct": 100 if session.get("status") == "completed" else 0,
-            "stage": "Ready" if session.get("status") != "failed" else session.get("error_message", "Failed")
-        }),
+        "status": status,
+        "lifecycle_state": lifecycle,
+        "progress": progress,
         "error_message": session.get("error_message"),
-        "has_active_audit": session.get("status") == "completed",
+        "duration_seconds": session.get("duration_seconds"),
+        "has_active_audit": status == "completed",
     }
+    if lifecycle == "COMPLETED":
+        try:
+            resp["kpis"] = get_overview_kpis(session["id"])
+        except Exception:
+            pass
+    return resp
 
 
 
