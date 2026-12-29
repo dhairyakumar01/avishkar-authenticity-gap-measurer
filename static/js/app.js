@@ -8,6 +8,7 @@
 import { API } from "./api.js";
 import { State } from "./state.js";
 import { renderLocalGapsTable, openDrawer, closeDrawer, formatPValue } from "./components.js";
+import { initGfiRedesign, refreshGfiRedesign } from "./gfi-enhancements.js";
 import {
   renderTvdChart,
   renderUtilityChart,
@@ -18,6 +19,7 @@ import {
   renderLrcCategoryDonutChart,
   renderLrcModalGroupCompareChart,
   renderLrcModalRankingChart,
+  renderAgqCategoryBarChart,
   renderAgqTypesDonutChart,
   renderAgqDetailedViewChart,
   renderAgqModalDistributionChart,
@@ -43,27 +45,19 @@ export function escapeHtml(str) {
 document.addEventListener("DOMContentLoaded", () => {
   initNavigation();
   initProvenance();
-  // Sync upload limits dynamically from /api/health (single source of truth)
-  fetch("/api/health")
-    .then((r) => (r.ok ? r.json() : null))
-    .then((cfg) => {
-      if (!cfg) return;
-      if (Number(cfg.max_upload_mb) > 0) State.maxUploadMb = Number(cfg.max_upload_mb);
-      if (Number(cfg.max_total_upload_mb) > 0) State.maxTotalUploadMb = Number(cfg.max_total_upload_mb);
-      if (State.maxUploadMb) {
-        document.querySelectorAll(".dropzone-formats-hint").forEach((el) => {
-          el.textContent = `Supports CSV, XLSX, XLS · Up to ${State.maxUploadMb} MB` + (State.maxTotalUploadMb ? ` (${State.maxTotalUploadMb} MB total)` : "");
-        });
-      }
-    })
-    .catch(() => {});
   initNewAuditWorkspace();
   initHistoryModule();
   initLocalGaps();
   initDrawer();
   initGlobalFidelity();
+  initGfiRedesign();
   initLocalRealityCoverage();
   initAuthenticityGapQuantification();
+  document.body.classList.toggle("gfi-active", State.activeTab === "global-fidelity");
+  document.body.classList.toggle("agq-active", State.activeTab === "authenticity-gap");
+  if (State.activeTab === "global-fidelity") {
+    refreshGfiRedesign(State.activeSessionId || "benchmark");
+  }
 });
 
 // =============================================================================
@@ -75,8 +69,26 @@ function initNavigation() {
   navItems.forEach((btn) => {
     btn.addEventListener("click", () => {
       const targetTab = btn.getAttribute("data-tab");
-      switchTab(targetTab);
+      const action = btn.getAttribute("data-action");
+      const modalKey = btn.getAttribute("data-modal");
+
+      if (targetTab) {
+        switchTab(targetTab);
+      } else if (action === "view-results") {
+        switchTab("new-audit");
+        goToWorkflowScreen(5);
+        refreshResultsOverview(State.activeSessionId || "benchmark");
+      } else if (modalKey) {
+        openInfoModal(modalKey);
+      }
     });
+  });
+
+  // Wire shared Profile / Documentation / About modal close
+  const infoModal = document.getElementById("avInfoModal");
+  document.getElementById("btnCloseAvInfoModal")?.addEventListener("click", () => infoModal?.classList.add("hidden"));
+  infoModal?.addEventListener("click", (e) => {
+    if (e.target === infoModal) infoModal.classList.add("hidden");
   });
 
   // Action buttons directing to New Audit
@@ -100,6 +112,10 @@ function initNavigation() {
         "authenticity-gap": "authenticity-gap",
         "auth-gap": "authenticity-gap",
         "gap": "authenticity-gap",
+        "downstream-utility": "downstream-utility",
+        "utility": "downstream-utility",
+        "robustness": "robustness",
+        "report": "robustness",
         "history": "history",
         "new-audit": "new-audit",
       };
@@ -113,10 +129,21 @@ function initNavigation() {
   if (window.location.hash) {
     handleHash();
   }
+  syncSidebarModulesVisibility();
+  document.documentElement.classList.remove("prepaint-workflow-steps-1-4");
 
   window.switchTab = switchTab;
+  window.syncSidebarModulesVisibility = syncSidebarModulesVisibility;
   window.State = State;
   window.goToWorkflowScreen = goToWorkflowScreen;
+  window.goBackToResultsOverview = () => {
+    const sid = State.activeSessionId || localStorage.getItem("activeSessionId") || "benchmark";
+    State.activeSessionId = sid;
+    switchTab("new-audit");
+    goToWorkflowScreen(5);
+    refreshResultsOverview(sid);
+  };
+
   window.switchActiveAuditSession = switchActiveAuditSession;
   window.API = API;
   window.renderInspectionResults = renderInspectionResults;
@@ -127,6 +154,81 @@ function initNavigation() {
   window.downloadSessionPdf = downloadSessionPdf;
   window.syncDomainChips = syncDomainChips;
   window.applySelectedDomain = applySelectedDomain;
+}
+
+function openInfoModal(key) {
+  const modal = document.getElementById("avInfoModal");
+  const titleEl = document.getElementById("avInfoModalTitle");
+  const subEl = document.getElementById("avInfoModalSubtitle");
+  const bodyEl = document.getElementById("avInfoModalBody");
+  if (!modal || !titleEl || !subEl || !bodyEl) return;
+
+  if (key === "profile") {
+    titleEl.textContent = "Workspace Profile";
+    subEl.textContent = "Local session details (no user account authentication configured)";
+    const activeDom = (State.workflow.domain === "Other / Custom" && State.workflow.customDomain)
+      ? State.workflow.customDomain
+      : (State.workflow.domain || "Not selected");
+    const sessLabel = State.activeSessionId || "None (ready for new audit)";
+    bodyEl.innerHTML = `
+      <div class="s4-panel-box" style="display:flex; flex-direction:column; gap:10px; font-size:0.88rem;">
+        <div><strong>Active Session:</strong> <code>${escapeHtml(sessLabel)}</code></div>
+        <div><strong>Selected Domain:</strong> ${escapeHtml(activeDom)}</div>
+        <div><strong>Workflow Step:</strong> Step ${Number(State.workflow.currentScreen || 1)} of 5</div>
+        <div style="font-size:0.8rem; color:var(--av-ink-muted);">All dataset uploads and audit artifacts remain scoped to your active session inside this application instance.</div>
+      </div>
+    `;
+  } else if (key === "documentation") {
+    titleEl.textContent = "Documentation";
+    subEl.textContent = "How Avishkar evaluates synthetic tabular datasets";
+    bodyEl.innerHTML = `
+      <div style="display:flex; flex-direction:column; gap:12px; font-size:0.87rem; line-height:1.5; color:var(--av-ink-soft);">
+        <div class="s4-panel-box"><strong>1. Domain Selection</strong> — Classify the dataset context to anchor validation and public reference search.</div>
+        <div class="s4-panel-box"><strong>2. Upload Datasets</strong> — Provide a real-world reference baseline (local upload or Hugging Face Hub) and your synthetic dataset (CSV, XLSX, XLS up to 25 MB).</div>
+        <div class="s4-panel-box"><strong>3. Validate &amp; Harmonize</strong> — Confirm readability, schema alignment, missingness, duplicates, and any required column mappings or type conversions.</div>
+        <div class="s4-panel-box"><strong>4. Run Analysis</strong> — Execute one comprehensive audit across Statistical Similarity, Missing Patterns, optional Predictive Performance, and Authenticity Gaps.</div>
+        <div class="s4-panel-box"><strong>5. View Results</strong> — Explore module dashboards, interactive detail modals, and download structured JSON or PDF reports from the Audit Report module.</div>
+      </div>
+    `;
+  } else if (key === "about") {
+    titleEl.textContent = "About Avishkar";
+    subEl.textContent = "Research-Grade • Evidence-Based Synthetic Data Auditing";
+    bodyEl.innerHTML = `
+      <div style="display:flex; flex-direction:column; gap:12px; font-size:0.88rem; line-height:1.55; color:var(--av-ink-soft);">
+        <p style="margin:0;">Avishkar evaluates whether synthetic tabular datasets preserve the statistical structure, localized subgroup coverage, relationships, and practical predictive utility of real-world reference datasets.</p>
+        <div class="s4-panel-box">
+          <strong>Scientific Integrity Principles</strong>
+          <ul style="margin:6px 0 0 18px; padding:0; display:flex; flex-direction:column; gap:4px;">
+            <li>No fabricated compatibility scores or fallback metrics when values are unavailable.</li>
+            <li>The Global Fidelity Index (GFI) is a similarity index on [0, 100], not a percentage of authenticity.</li>
+            <li>Critical defects are surfaced separately and never hidden behind a composite score.</li>
+            <li>Discovery/confirmation splits are applied whenever sample size permits.</li>
+          </ul>
+        </div>
+      </div>
+    `;
+  }
+  modal.classList.remove("hidden");
+}
+
+export function syncSidebarModulesVisibility() {
+  const isWorkflowTab = State.activeTab === "new-audit";
+  const currentStep = Number(State.workflow.currentScreen || 1);
+  const onResults = (isWorkflowTab && currentStep >= 5 && State.lastAuditOutcome === "completed") || !isWorkflowTab;
+
+  const navNewAudit = document.getElementById("navItemNewAudit");
+  const navViewResults = document.getElementById("navItemViewResults");
+  if (navNewAudit && navViewResults) {
+    if (isWorkflowTab && currentStep < 5) {
+      navNewAudit.classList.add("active");
+      navViewResults.classList.remove("active");
+    } else if ((isWorkflowTab && currentStep >= 5) || (onResults && State.activeTab !== "history")) {
+      navNewAudit.classList.remove("active");
+      navViewResults.classList.add("active");
+    }
+  }
+  document.body.classList.toggle("sidebar-modules-visible", onResults);
+  document.body.classList.toggle("sidebar-modules-hidden", !onResults);
 }
 
 export function switchTab(targetTab) {
@@ -147,6 +249,22 @@ export function switchTab(targetTab) {
   if (activePanel) activePanel.classList.add("active");
 
   State.activeTab = targetTab;
+  document.documentElement.classList.remove("prepaint-workflow-steps-1-4");
+  document.body.classList.toggle("workflow-active", targetTab === "new-audit");
+  document.body.classList.toggle("gfi-active", targetTab === "global-fidelity");
+  document.body.classList.toggle("agq-active", targetTab === "authenticity-gap");
+  syncSidebarModulesVisibility();
+  if (targetTab !== "new-audit") {
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+
+  // Keep URL hash aligned so page refresh preserves workflow vs module view
+  if (targetTab && window.history && typeof window.history.replaceState === "function") {
+    const expectedHash = `#${targetTab}`;
+    if (window.location.hash !== expectedHash) {
+      window.history.replaceState(null, "", expectedHash);
+    }
+  }
 
   if (viewHeading) {
     if (targetTab === "new-audit") {
@@ -154,6 +272,7 @@ export function switchTab(targetTab) {
     } else if (targetTab === "global-fidelity") {
       viewHeading.textContent = "Statistical Similarity";
       loadGlobalFidelityDashboard(State.activeSessionId || "benchmark");
+      refreshGfiRedesign(State.activeSessionId || "benchmark");
     } else if (targetTab === "local-coverage") {
       viewHeading.textContent = "Missing Patterns";
       loadLocalRealityCoverageDashboard(State.activeSessionId || "benchmark");
@@ -201,13 +320,19 @@ export async function switchActiveAuditSession(sessionId) {
   if (lrcSelect && lrcSelect.value !== sessionId) lrcSelect.value = sessionId;
   if (agqSelect && agqSelect.value !== sessionId) agqSelect.value = sessionId;
 
-  // Re-render the active module tab
+  // Re-render the active module tab or View Results overview
   if (State.activeTab === "global-fidelity") {
     loadGlobalFidelityDashboard(sessionId);
   } else if (State.activeTab === "local-coverage") {
     loadLocalRealityCoverageDashboard(sessionId);
   } else if (State.activeTab === "authenticity-gap") {
     loadAuthenticityGapDashboard(sessionId);
+  } else if (State.activeTab === "downstream-utility") {
+    loadDownstreamUtilityTab(sessionId);
+  }
+  const screen5 = document.getElementById("screen5Results");
+  if (screen5 && !screen5.classList.contains("hidden")) {
+    refreshResultsOverview(sessionId);
   }
 }
 
@@ -228,6 +353,14 @@ async function initProvenance() {
     if (State.activeSessionId) {
       updateActiveSessionChip(State.activeSessionId);
       await refreshProvenance();
+      // If a direct hash URL or refresh mounted Module 2 before session restore completed,
+      // reload it now with the resolved active session ID.
+      if (State.activeTab === "local-coverage" && _lrcLoadedSessionId !== State.activeSessionId) {
+        loadLocalRealityCoverageDashboard(State.activeSessionId);
+      }
+      if (State.activeTab === "authenticity-gap" && _agqLoadedSessionId !== State.activeSessionId) {
+        loadAuthenticityGapDashboard(State.activeSessionId);
+      }
     } else {
       updateHeaderProvenance({
         name: "New Audit Workspace",
@@ -312,22 +445,24 @@ export function goToWorkflowScreen(screenNumber, subPath = null) {
     { num: 1, stepId: "stepIndicatorDomain" },
     { num: 2, stepId: "stepIndicatorUpload" },
     { num: 3, stepId: "stepIndicatorValidation" },
-    { num: 4, stepId: "stepIndicatorAudit" },
-    { num: 5, stepId: "stepIndicatorProgress" },
-    { num: 6, stepId: "stepIndicatorResults" }
+    { num: 4, stepId: "stepIndicatorProgress" },
+    { num: 5, stepId: "stepIndicatorResults" }
   ];
 
   const screenMap = {
     1: "screen1Domain",
     2: "screen2Upload",
     3: "screen3Validation",
-    4: "screen4AuditConfig",
-    5: "screen4AuditConfig",
-    6: "screen5Results"
+    4: "screen4RunAnalysis",
+    5: "screen5Results"
   };
 
   const activeScreenId = screenMap[screenNumber] || "screen1Domain";
-  ["screen1Domain", "screen2Upload", "screen3Validation", "screen4AuditConfig", "screen5Results"].forEach((sid) => {
+  const panelNewAudit = document.getElementById("panel-new-audit");
+  if (panelNewAudit) {
+    panelNewAudit.setAttribute("data-active-screen", String(screenNumber));
+  }
+  ["screen1Domain", "screen2Upload", "screen3Validation", "screen4RunAnalysis", "screen5Results"].forEach((sid) => {
     const el = document.getElementById(sid);
     if (el) {
       if (sid === activeScreenId) {
@@ -360,40 +495,46 @@ export function goToWorkflowScreen(screenNumber, subPath = null) {
   });
 
   if (screenNumber === 2) {
-    const activePath = subPath || State.workflow.path || "path_a";
-    setUploadPath(activePath);
-  } else if (screenNumber === 6) {
+    if (subPath === "path_b") {
+      openHfDiscoveryModal();
+    }
+    updateStep2Readiness();
+  } else if (screenNumber === 4) {
+    syncRunAnalysisContext();
+  } else if (screenNumber === 5) {
     refreshResultsOverview();
   }
 
+  syncSidebarModulesVisibility();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 export function setUploadPath(pathKey) {
   State.workflow.path = pathKey;
-  const btnA = document.getElementById("btnTogglePathA");
-  const btnB = document.getElementById("btnTogglePathB");
-  const containerA = document.getElementById("containerPathA");
-  const containerB = document.getElementById("containerPathB");
-
   if (pathKey === "path_b") {
-    btnB?.classList.add("active");
-    btnA?.classList.remove("active");
-    containerB?.classList.remove("hidden");
-    containerA?.classList.add("hidden");
-
-    // Auto-populate Hugging Face search input if empty
-    const hfInput = document.getElementById("txtHfSearch");
-    if (hfInput && !hfInput.value) {
-      hfInput.value = State.workflow.domain || "";
-      triggerHfSearch();
-    }
+    openHfDiscoveryModal();
   } else {
-    btnA?.classList.add("active");
-    btnB?.classList.remove("active");
-    containerA?.classList.remove("hidden");
-    containerB?.classList.add("hidden");
+    closeHfDiscoveryModal();
   }
+}
+
+function openHfDiscoveryModal() {
+  const modal = document.getElementById("hfDiscoveryModal");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+  const hfInput = document.getElementById("txtHfSearch");
+  const domainVal = (State.workflow.domain === "Other / Custom" && State.workflow.customDomain)
+    ? State.workflow.customDomain
+    : (State.workflow.domain || "");
+  if (hfInput && !hfInput.value.trim()) {
+    hfInput.value = domainVal;
+    triggerHfSearch();
+  }
+  setTimeout(() => hfInput?.focus(), 60);
+}
+
+function closeHfDiscoveryModal() {
+  document.getElementById("hfDiscoveryModal")?.classList.add("hidden");
 }
 
 // -----------------------------------------------------------------------------
@@ -428,19 +569,31 @@ export function applySelectedDomain(domainName, customText = "", icon = "📌") 
   State.workflow.domain = domainName;
   State.workflow.customDomain = customText;
 
-  const displayTitle = (domainName === "Other / Custom" || domainName === "Custom") && customText 
-    ? `Other (${customText})` 
-    : domainName;
-    
+  const DOMAIN_DISPLAY_MAP = {
+    "Banking": "Banking & Term Deposits",
+    "Healthcare": "Healthcare & Clinical",
+    "Employment": "Employment & Workforce",
+    "Finance": "Finance & Lending",
+    "Government and Public Services": "Public & Civic Services",
+    "General": "General Tabular / Custom"
+  };
+
+  const displayTitle = (domainName === "Other / Custom" || domainName === "Custom") && customText
+    ? customText
+    : (DOMAIN_DISPLAY_MAP[domainName] || domainName);
+
   const selectedLabel = document.getElementById("domainSelectedLabel");
   const selectedIcon = document.getElementById("domainSelectedIcon");
-  const selectedBox = document.getElementById("domainSelectedBox");
   const btnProceed = document.getElementById("btnProceedToWorkflow");
+  const otherBar = document.getElementById("otherDomainBar");
 
   if (selectedLabel) selectedLabel.textContent = displayTitle;
   if (selectedIcon) selectedIcon.textContent = icon;
 
-  if (selectedBox) selectedBox.classList.remove("hidden");
+  if (otherBar) {
+    otherBar.classList.toggle("active", (domainName === "Other / Custom" || domainName === "Custom") && Boolean(customText));
+  }
+
   if (btnProceed) {
     btnProceed.classList.remove("hidden");
     btnProceed.disabled = false;
@@ -453,34 +606,53 @@ let _domainSelectionInitialized = false;
 
 function initDomainSelection() {
   if (_domainSelectionInitialized) {
-    applySelectedDomain(State.workflow.domain || "Banking", State.workflow.customDomain || "", "🏦");
+    applySelectedDomain(State.workflow.domain || "Banking", State.workflow.customDomain || "", "bank");
     return;
   }
   _domainSelectionInitialized = true;
 
   const searchInput = document.getElementById("domainSearchInput");
+  const otherSubmitBtn = document.getElementById("btnOtherDomainSubmit");
   const domainCards = document.querySelectorAll(".domain-card");
   const btnProceed = document.getElementById("btnProceedToWorkflow");
 
-  // Preset Visual Cards Click
+  function selectCard(card) {
+    domainCards.forEach((c) => {
+      c.classList.remove("active");
+      c.setAttribute("aria-checked", "false");
+    });
+    card.classList.add("active");
+    card.setAttribute("aria-checked", "true");
+    const domainVal = card.getAttribute("data-domain") || "Banking";
+    const iconVal = card.getAttribute("data-icon") || "bank";
+    if (searchInput) searchInput.value = "";
+    applySelectedDomain(domainVal, "", iconVal);
+  }
+
+  // Preset Visual Cards Click & Keyboard
   domainCards.forEach((card) => {
-    card.addEventListener("click", () => {
-      domainCards.forEach((c) => c.classList.remove("active"));
-      card.classList.add("active");
-      const domainVal = card.getAttribute("data-domain") || "Banking";
-      const iconVal = card.getAttribute("data-icon") || "🏦";
-      if (searchInput) searchInput.value = "";
-      applySelectedDomain(domainVal, "", iconVal);
+    card.addEventListener("click", () => selectCard(card));
+    card.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        selectCard(card);
+      }
     });
   });
 
-  // Custom Domain Search / Input
+  // Compact Other Domain Input
   if (searchInput) {
     searchInput.addEventListener("input", (e) => {
       const q = e.target.value.trim();
       if (q) {
-        domainCards.forEach((c) => c.classList.remove("active"));
-        applySelectedDomain("Other / Custom", q, "🔍");
+        domainCards.forEach((c) => {
+          c.classList.remove("active");
+          c.setAttribute("aria-checked", "false");
+        });
+        applySelectedDomain("Other / Custom", q, "custom");
+      } else {
+        const firstCard = domainCards[0];
+        if (firstCard) selectCard(firstCard);
       }
     });
 
@@ -489,9 +661,21 @@ function initDomainSelection() {
         e.preventDefault();
         const q = searchInput.value.trim();
         if (q) {
-          applySelectedDomain("Other / Custom", q, "🔍");
+          applySelectedDomain("Other / Custom", q, "custom");
           goToWorkflowScreen(2);
         }
+      }
+    });
+  }
+
+  if (otherSubmitBtn) {
+    otherSubmitBtn.addEventListener("click", () => {
+      const q = searchInput?.value.trim() || "";
+      if (q) {
+        applySelectedDomain("Other / Custom", q, "custom");
+        goToWorkflowScreen(2);
+      } else {
+        searchInput?.focus();
       }
     });
   }
@@ -507,7 +691,7 @@ function initDomainSelection() {
   }
 
   // Initial selection
-  applySelectedDomain("Banking", "", "🏦");
+  applySelectedDomain("Banking", "", "bank");
 }
 
 // -----------------------------------------------------------------------------
@@ -515,48 +699,176 @@ function initDomainSelection() {
 // -----------------------------------------------------------------------------
 function initWorkflowPathSelection() {
   const btnBackToStep1 = document.getElementById("btnBackToStep1");
-  const btnTogglePathA = document.getElementById("btnTogglePathA");
-  const btnTogglePathB = document.getElementById("btnTogglePathB");
+  const btnStep2Back = document.getElementById("btnStep2Back");
+  const btnOpenHfModal = document.getElementById("btnOpenHfModal");
+  const btnCloseHfModal = document.getElementById("btnCloseHfModal");
+  const hfModal = document.getElementById("hfDiscoveryModal");
+  const btnHfCardChange = document.getElementById("btnHfCardChange");
+  const btnHfCardRemove = document.getElementById("btnHfCardRemove");
 
   if (btnBackToStep1) {
     btnBackToStep1.addEventListener("click", () => goToWorkflowScreen(1));
   }
-
-  if (btnTogglePathA) {
-    btnTogglePathA.addEventListener("click", () => setUploadPath("path_a"));
+  if (btnStep2Back) {
+    btnStep2Back.addEventListener("click", () => goToWorkflowScreen(1));
   }
-  if (btnTogglePathB) {
-    btnTogglePathB.addEventListener("click", () => setUploadPath("path_b"));
+  if (btnOpenHfModal) {
+    btnOpenHfModal.addEventListener("click", openHfDiscoveryModal);
   }
+  if (btnHfCardChange) {
+    btnHfCardChange.addEventListener("click", openHfDiscoveryModal);
+  }
+  if (btnHfCardRemove) {
+    btnHfCardRemove.addEventListener("click", () => {
+      State.uploadWorkspace.cachedReferencePath = null;
+      State.uploadWorkspace.cachedReferenceFilename = null;
+      State.uploadWorkspace.hfRepoId = null;
+      State.uploadWorkspace.hfFilePath = null;
+      document.getElementById("hfCardLoadedBox")?.classList.add("hidden");
+      document.getElementById("hfSelectedBanner")?.classList.add("hidden");
+      document.getElementById("hfCandidatesContainer")?.classList.remove("hidden");
+      document.getElementById("dropzoneReal")?.classList.remove("hidden");
+      updateStep2Readiness();
+    });
+  }
+  if (btnCloseHfModal) {
+    btnCloseHfModal.addEventListener("click", closeHfDiscoveryModal);
+  }
+  if (hfModal) {
+    hfModal.addEventListener("click", (e) => {
+      if (e.target === hfModal) closeHfDiscoveryModal();
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && hfModal && !hfModal.classList.contains("hidden")) {
+      closeHfDiscoveryModal();
+    }
+  });
 }
 
 // -----------------------------------------------------------------------------
-// Step 3 (Path A & Path B): Dropzones & Inspection
+// Step 2: Dropzones, File Validation, & Inspection
 // -----------------------------------------------------------------------------
+const ALLOWED_UPLOAD_EXTS = [".csv", ".xlsx", ".xls"];
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+
+function setInlineUploadError(elId, message) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  if (message) {
+    el.textContent = message;
+    el.classList.remove("hidden");
+  } else {
+    el.textContent = "";
+    el.classList.add("hidden");
+  }
+}
+
+function validateSelectedFile(file) {
+  if (!file) return "No file selected.";
+  const lower = (file.name || "").toLowerCase();
+  const hasAllowedExt = ALLOWED_UPLOAD_EXTS.some((ext) => lower.endsWith(ext));
+  if (!hasAllowedExt) {
+    return `Unsupported file format. Please upload CSV, XLSX, or XLS (selected: ${file.name}).`;
+  }
+  if (file.size === 0) {
+    return `The selected file "${file.name}" is empty.`;
+  }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    const mb = (file.size / (1024 * 1024)).toFixed(1);
+    return `File "${file.name}" (${mb} MB) exceeds the 25 MB limit.`;
+  }
+  return null;
+}
+
+function updateStep2Readiness(overrideState = null, overrideText = null) {
+  const pill = document.getElementById("step2ReadinessPill");
+  const icon = document.getElementById("step2ReadinessIcon");
+  const text = document.getElementById("step2ReadinessText");
+  if (!pill || !text || !icon) return;
+
+  if (overrideState) {
+    pill.className = `s2-status-pill ${overrideState}`;
+    icon.textContent = overrideState === "error" ? "!" : (overrideState === "loading" ? "…" : "✓");
+    text.textContent = overrideText || "";
+    return;
+  }
+
+  const hasReal = Boolean(State.uploadWorkspace.realFile || State.uploadWorkspace.cachedReferencePath);
+  const hasSynth = Boolean(State.uploadWorkspace.synthFile);
+  const realErr = !document.getElementById("realUploadError")?.classList.contains("hidden");
+  const synthErr = !document.getElementById("synthUploadError")?.classList.contains("hidden");
+
+  if (realErr || synthErr) {
+    pill.className = "s2-status-pill error";
+    icon.textContent = "!";
+    text.textContent = "Resolve file error above to continue";
+  } else if (hasReal && hasSynth) {
+    pill.className = "s2-status-pill ready";
+    icon.textContent = "✓";
+    text.textContent = "Both datasets are ready for validation";
+  } else if (hasReal) {
+    pill.className = "s2-status-pill";
+    icon.textContent = "•";
+    text.textContent = "1 of 2 ready — upload your synthetic dataset";
+  } else if (hasSynth) {
+    pill.className = "s2-status-pill";
+    icon.textContent = "•";
+    text.textContent = "1 of 2 ready — add a real-world reference dataset";
+  } else {
+    pill.className = "s2-status-pill";
+    icon.textContent = "•";
+    text.textContent = "Upload both datasets to continue";
+  }
+}
+
 function initDropzonesAndValidation() {
   const dropReal = document.getElementById("dropzoneReal");
   const dropSynth = document.getElementById("dropzoneSynth");
-  const dropSynthPathB = document.getElementById("dropzoneSynthPathB");
   const fileReal = document.getElementById("fileReal");
   const fileSynth = document.getElementById("fileSynth");
-  const fileSynthPathB = document.getElementById("fileSynthPathB");
-
   const btnInspectA = document.getElementById("btnInspectDatasets");
-  const btnInspectB = document.getElementById("btnInspectDatasetsPathB");
 
   setupDropzone(dropReal, fileReal, (file) => {
+    const errMsg = validateSelectedFile(file);
+    if (errMsg) {
+      fileReal.value = "";
+      State.uploadWorkspace.realFile = null;
+      document.getElementById("fileRealBox")?.classList.add("hidden");
+      setInlineUploadError("realUploadError", errMsg);
+      updateStep2Readiness();
+      return;
+    }
+    setInlineUploadError("realUploadError", "");
+    setInlineUploadError("inspectError", "");
+    // Clear any HF reference selection if user uploads a local real file
+    State.uploadWorkspace.cachedReferencePath = null;
+    State.uploadWorkspace.cachedReferenceFilename = null;
+    State.uploadWorkspace.hfRepoId = null;
+    State.uploadWorkspace.hfFilePath = null;
+    document.getElementById("hfCardLoadedBox")?.classList.add("hidden");
     State.uploadWorkspace.realFile = file;
     showFileBox("fileRealBox", "fileRealName", file, "fileRealSize");
+    dropReal?.classList.add("hidden");
+    updateStep2Readiness();
   });
 
   setupDropzone(dropSynth, fileSynth, (file) => {
+    const errMsg = validateSelectedFile(file);
+    if (errMsg) {
+      fileSynth.value = "";
+      State.uploadWorkspace.synthFile = null;
+      document.getElementById("fileSynthBox")?.classList.add("hidden");
+      setInlineUploadError("synthUploadError", errMsg);
+      updateStep2Readiness();
+      return;
+    }
+    setInlineUploadError("synthUploadError", "");
+    setInlineUploadError("inspectError", "");
     State.uploadWorkspace.synthFile = file;
     showFileBox("fileSynthBox", "fileSynthName", file, "fileSynthSize");
-  });
-
-  setupDropzone(dropSynthPathB, fileSynthPathB, (file) => {
-    State.uploadWorkspace.synthFile = file;
-    showFileBox("fileSynthBoxPathB", "fileSynthNamePathB", file);
+    dropSynth?.classList.add("hidden");
+    updateStep2Readiness();
   });
 
   // Wire Kebab Menus, Replace and Remove actions for Real dataset
@@ -585,7 +897,10 @@ function initDropzonesAndValidation() {
       kebabMenuReal?.classList.add("hidden");
       fileReal.value = "";
       State.uploadWorkspace.realFile = null;
+      setInlineUploadError("realUploadError", "");
       document.getElementById("fileRealBox")?.classList.add("hidden");
+      dropReal?.classList.remove("hidden");
+      updateStep2Readiness();
     });
   }
 
@@ -615,7 +930,10 @@ function initDropzonesAndValidation() {
       kebabMenuSynth?.classList.add("hidden");
       fileSynth.value = "";
       State.uploadWorkspace.synthFile = null;
+      setInlineUploadError("synthUploadError", "");
       document.getElementById("fileSynthBox")?.classList.add("hidden");
+      dropSynth?.classList.remove("hidden");
+      updateStep2Readiness();
     });
   }
 
@@ -626,11 +944,13 @@ function initDropzonesAndValidation() {
   });
 
   if (btnInspectA) {
-    btnInspectA.addEventListener("click", () => handleInspectDatasets(false));
+    btnInspectA.addEventListener("click", () => {
+      const hasHfRef = Boolean(State.uploadWorkspace.cachedReferencePath && !State.uploadWorkspace.realFile);
+      handleInspectDatasets(hasHfRef);
+    });
   }
-  if (btnInspectB) {
-    btnInspectB.addEventListener("click", () => handleInspectDatasets(true));
-  }
+
+  updateStep2Readiness();
 }
 
 function setupDropzone(dropzoneEl, fileInputEl, onSelectFile) {
@@ -690,7 +1010,7 @@ function showFileBox(boxId, nameId, file, sizeId = null) {
   }
   const timeEl = document.getElementById(isReal ? "fileRealTime" : "fileSynthTime");
   if (timeEl) {
-    timeEl.textContent = "Selected · ready to check";
+    timeEl.textContent = "Uploaded just now";
   }
 
   box.classList.remove("hidden");
@@ -698,40 +1018,33 @@ function showFileBox(boxId, nameId, file, sizeId = null) {
 window.showFileBox = showFileBox;
 
 async function handleInspectDatasets(isPathB = false) {
-  const errorEl = document.getElementById(isPathB ? "inspectErrorPathB" : "inspectError");
-  const spinner = document.getElementById(isPathB ? "inspectSpinnerPathB" : "inspectSpinner");
-  const btnInspect = document.getElementById(isPathB ? "btnInspectDatasetsPathB" : "btnInspectDatasets");
+  const errorEl = document.getElementById("inspectError");
+  const spinner = document.getElementById("inspectSpinner");
+  const btnInspect = document.getElementById("btnInspectDatasets");
+  const btnLabel = document.getElementById("btnInspectDatasetsLabel");
 
-  if (errorEl) errorEl.textContent = "";
+  setInlineUploadError("inspectError", "");
 
   const synthFile = State.uploadWorkspace.synthFile;
   const realFile = State.uploadWorkspace.realFile;
   const cachedRefPath = State.uploadWorkspace.cachedReferencePath;
 
-  if (!synthFile) {
-    if (errorEl) errorEl.textContent = "Please provide your synthetic dataset file.";
-    return;
-  }
-
   if (!realFile && !cachedRefPath) {
-    if (errorEl) {
-      errorEl.textContent = isPathB
-        ? "Please select and retrieve a public reference dataset candidate first."
-        : "Please select your real reference dataset file.";
-    }
+    setInlineUploadError("inspectError", "Please upload a real-world reference dataset or retrieve one from Hugging Face Hub.");
+    updateStep2Readiness("error", "Add a real-world reference dataset");
     return;
   }
 
-  const maxPerFileMb = Number(State.maxUploadMb || 15);
-  const maxBytes = maxPerFileMb * 1024 * 1024;
-  if (synthFile.size > maxBytes || (realFile && realFile.size > maxBytes)) {
-    if (errorEl) errorEl.textContent = `One or more files exceed the ${maxPerFileMb} MB per-file size limit.`;
+  if (!synthFile) {
+    setInlineUploadError("inspectError", "Please upload your synthetic dataset file.");
+    updateStep2Readiness("error", "Add a synthetic dataset");
     return;
   }
-  const maxTotalMb = Number(State.maxTotalUploadMb || 24);
-  const totalSelectedBytes = synthFile.size + (realFile ? realFile.size : 0);
-  if (totalSelectedBytes > maxTotalMb * 1024 * 1024) {
-    if (errorEl) errorEl.textContent = `Combined upload size (${(totalSelectedBytes / (1024 * 1024)).toFixed(1)} MB) exceeds the ${maxTotalMb} MB total limit.`;
+
+  const maxBytes = MAX_UPLOAD_BYTES;
+  if (synthFile.size > maxBytes || (realFile && realFile.size > maxBytes)) {
+    setInlineUploadError("inspectError", "One or more files exceed the 25 MB size limit.");
+    updateStep2Readiness("error", "File size exceeds 25 MB limit");
     return;
   }
 
@@ -745,7 +1058,7 @@ async function handleInspectDatasets(isPathB = false) {
     formData.append("cached_reference_filename", State.uploadWorkspace.cachedReferenceFilename || "reference.csv");
   }
 
-  const auditName = document.getElementById(isPathB ? "txtAuditNamePathB" : "txtAuditName")?.value.trim() || "";
+  const auditName = document.getElementById("txtAuditName")?.value.trim() || "";
   if (auditName) formData.append("audit_name", auditName);
 
   const domain = State.workflow.domain === "Other / Custom" && State.workflow.customDomain
@@ -753,7 +1066,7 @@ async function handleInspectDatasets(isPathB = false) {
     : (State.workflow.domain || "General");
   formData.append("domain", domain);
 
-  if (isPathB && State.uploadWorkspace.hfRepoId) {
+  if ((isPathB || cachedRefPath) && State.uploadWorkspace.hfRepoId) {
     formData.append("source_info", JSON.stringify({
       source: "Hugging Face Hub",
       repo_id: State.uploadWorkspace.hfRepoId,
@@ -762,7 +1075,9 @@ async function handleInspectDatasets(isPathB = false) {
   }
 
   spinner?.classList.remove("hidden");
+  if (btnLabel) btnLabel.textContent = "Validating…";
   if (btnInspect) btnInspect.disabled = true;
+  updateStep2Readiness("loading", "Uploading & validating datasets…");
 
   try {
     const ingestRes = await API.uploadDatasets(formData);
@@ -775,14 +1090,12 @@ async function handleInspectDatasets(isPathB = false) {
       State.activeSessionId = ingestRes.session_id;
     }
 
-    // Safely and independently extract profiling metadata for both datasets
     const realProf = extractProfile(ingestRes, "real");
     const synthProf = extractProfile(ingestRes, "synthetic");
 
-    const realFileName = ingestRes.real_meta?.filename || State.uploadWorkspace.realFile?.name || "Reference Dataset";
+    const realFileName = ingestRes.real_meta?.filename || State.uploadWorkspace.realFile?.name || State.uploadWorkspace.cachedReferenceFilename || "Reference Dataset";
     const synthFileName = ingestRes.synth_meta?.filename || State.uploadWorkspace.synthFile?.name || "Synthetic Dataset";
 
-    // Immediately update application header with uploaded session and dataset metadata
     updateHeaderProvenance({
       name: ingestRes.name || "Custom Audit",
       real_file: realFileName,
@@ -792,14 +1105,15 @@ async function handleInspectDatasets(isPathB = false) {
     });
 
     renderInspectionResults(ingestRes, realProf, synthProf);
-
-    // Transition to focused Screen 3 (Dataset Validation & Review)
+    updateStep2Readiness();
     goToWorkflowScreen(3);
   } catch (err) {
     console.error("Dataset inspection failure:", err);
-    if (errorEl) errorEl.textContent = `Inspection failed: ${err.message}`;
+    setInlineUploadError("inspectError", `Validation failed: ${err.message}`);
+    updateStep2Readiness("error", "Validation failed — review message below");
   } finally {
     spinner?.classList.add("hidden");
+    if (btnLabel) btnLabel.textContent = "Validate Datasets";
     if (btnInspect) btnInspect.disabled = false;
   }
 }
@@ -859,6 +1173,7 @@ function extractProfile(res, role) {
     total_missing_cells: totalMissing,
     duplicate_row_count: duplicateCount,
     inferred_types: inferredTypes,
+    columns_with_missing: raw.columns_with_missing || [],
   };
 }
 
@@ -896,10 +1211,7 @@ function updateCompatibilityBanner(schemaStatus, validationReport, schemaCompari
     : (State.uploadWorkspace.ingestResult?.schema_comparison || []);
 
   const totalCols = comparison.length;
-  const matchCols = comparison.filter(c => {
-    const ns = (c.norm_status || c.status || "").toLowerCase();
-    return ns === "match" || ns === "numeric_compatible";
-  }).length;
+  const matchCols = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "match").length;
   const typeMismatches = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "type_mismatch").length;
   const missingInSynth = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "missing_in_synth").length;
   const extraInSynth = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "extra_in_synth").length;
@@ -908,9 +1220,9 @@ function updateCompatibilityBanner(schemaStatus, validationReport, schemaCompari
   const warningsCount = (validationReport?.finding_counts?.warning) || 0;
   const infoCount = (validationReport?.finding_counts?.informational) || 0;
 
-  if (blockersPill) blockersPill.innerHTML = `🛑 <strong>${blockersCount}</strong> Action required`;
-  if (warningsPill) warningsPill.innerHTML = `⚠️ <strong>${warningsCount}</strong> Please review`;
-  if (infoPill) infoPill.innerHTML = `ℹ️ <strong>${infoCount}</strong> No action needed`;
+  if (blockersPill) blockersPill.innerHTML = `<strong>${blockersCount}</strong> Blocking`;
+  if (warningsPill) warningsPill.innerHTML = `<strong>${warningsCount}</strong> Warning`;
+  if (infoPill) infoPill.innerHTML = `<strong>${infoCount}</strong> Passed`;
 
   const isBlocked = blockersCount > 0 || (totalCols > 0 && matchCols === 0);
 
@@ -929,48 +1241,113 @@ function updateCompatibilityBanner(schemaStatus, validationReport, schemaCompari
   }
 
   if (isBlocked) {
-    compatBanner.className = "val-readiness-card step2-compat-banner compat-banner-danger";
+    compatBanner.className = "s3-status-strip compat-banner-danger";
     schemaStat.textContent = "Action required";
-    schemaStat.className = "compat-banner-status val-compat-chip";
     if (compatIcon) compatIcon.textContent = "✕";
 
     if (!validationReport?.overall_summary?.headline) {
       if (totalCols > 0 && matchCols === 0) {
-        if (summaryHeadline) summaryHeadline.textContent = "Reference and synthetic datasets share zero common features.";
+        if (summaryHeadline) summaryHeadline.textContent = "No Matching Columns Found";
         schemaSub.textContent = "Re-map columns below or upload matching datasets before proceeding.";
       } else if (missingInSynth > 0) {
-        if (summaryHeadline) summaryHeadline.textContent = `${missingInSynth} required reference column(s) are missing in synthetic data.`;
-        schemaSub.textContent = "Map columns below or exclude them to proceed.";
+        if (summaryHeadline) summaryHeadline.textContent = "Schema Alignment Required";
+        schemaSub.textContent = `${missingInSynth} reference column(s) are missing in synthetic data.`;
       } else if (typeMismatches > 0) {
-        if (summaryHeadline) summaryHeadline.textContent = `${typeMismatches} column(s) have incompatible data types that block analysis.`;
-        schemaSub.textContent = "Standardize or exclude affected columns below.";
+        if (summaryHeadline) summaryHeadline.textContent = "Data Type Mismatches Detected";
+        schemaSub.textContent = `${typeMismatches} column(s) have incompatible data types that block analysis.`;
       } else {
-        if (summaryHeadline) summaryHeadline.textContent = "A change is required before this analysis can run.";
-        schemaSub.textContent = `${blockersCount} blocking issue(s) detected. Must resolve before proceeding.`;
+        if (summaryHeadline) summaryHeadline.textContent = "Action Required Before Analysis";
+        schemaSub.textContent = `${blockersCount} blocking issue(s) must be resolved before proceeding.`;
       }
     }
   } else if (warningsCount > 0 || extraInSynth > 0) {
-    compatBanner.className = "val-readiness-card step2-compat-banner compat-banner-warning";
+    compatBanner.className = "s3-status-strip compat-banner-warning";
     schemaStat.textContent = "Please review";
-    schemaStat.className = "compat-banner-status val-compat-chip";
-    if (compatIcon) compatIcon.textContent = "⚠️";
+    if (compatIcon) compatIcon.textContent = "!";
 
     if (!validationReport?.overall_summary?.headline) {
-      if (summaryHeadline) summaryHeadline.textContent = "Both datasets loaded. We found items to review before interpreting results.";
+      if (summaryHeadline) summaryHeadline.textContent = "Ready with Items to Review";
       if (extraInSynth > 0) {
-        schemaSub.textContent = `All ${matchCols} common columns aligned. Note ${extraInSynth} extra synthetic feature(s) detected.`;
+        schemaSub.textContent = `${matchCols} common columns aligned. ${extraInSynth} extra synthetic column(s) noted.`;
       } else {
-        schemaSub.textContent = `All ${matchCols} common columns are aligned. Review ${warningsCount} advisory finding(s) below.`;
+        schemaSub.textContent = `${matchCols} common columns aligned. Review ${warningsCount} advisory note(s).`;
       }
     }
   } else {
-    compatBanner.className = "val-readiness-card step2-compat-banner compat-banner-success";
+    compatBanner.className = "s3-status-strip";
     schemaStat.textContent = "Compatible";
-    schemaStat.className = "compat-banner-status val-compat-chip";
     if (compatIcon) compatIcon.textContent = "✓";
     if (!validationReport?.overall_summary?.headline) {
-      if (summaryHeadline) summaryHeadline.textContent = "Both datasets loaded successfully and all validation checks passed.";
-      schemaSub.textContent = `All ${matchCols || totalCols} columns are aligned. Data types and column names are compatible for analysis.`;
+      if (summaryHeadline) summaryHeadline.textContent = "Datasets Ready for Analysis";
+      schemaSub.textContent = "Both datasets are valid and structurally aligned.";
+    }
+  }
+
+  // Update 4 honest inline strip metrics (NO fabricated compatibility score!)
+  const refProf = State.uploadWorkspace.ingestResult?.real_profile || validationReport?.real_profile_summary;
+  const synthProf = State.uploadWorkspace.ingestResult?.synth_profile || validationReport?.synth_profile_summary;
+
+  const stripSchema = document.getElementById("valStripSchema");
+  if (stripSchema) {
+    const refColTotal = refProf?.column_count || totalCols || 0;
+    const denom = refColTotal > 0 ? refColTotal : totalCols;
+    if (isBlocked && matchCols === 0) {
+      stripSchema.textContent = `Mismatch (${matchCols} / ${denom})`;
+    } else if (missingInSynth > 0 || typeMismatches > 0) {
+      stripSchema.textContent = `Partial (${matchCols} / ${denom})`;
+    } else {
+      stripSchema.textContent = `Aligned (${matchCols} / ${denom})`;
+    }
+  }
+
+  const stripMissing = document.getElementById("valStripMissing");
+  if (stripMissing) {
+    const rRows = refProf?.row_count || 0;
+    const rCols = refProf?.column_count || 0;
+    const sRows = synthProf?.row_count || 0;
+    const sCols = synthProf?.column_count || 0;
+    const rMiss = refProf?.total_missing_cells ?? 0;
+    const sMiss = synthProf?.total_missing_cells ?? 0;
+    const totalMiss = rMiss + sMiss;
+    const totalCells = Math.max(1, (rRows * rCols) + (sRows * sCols));
+    if (totalMiss === 0) {
+      stripMissing.textContent = "0%";
+    } else {
+      const pct = (totalMiss / totalCells) * 100;
+      stripMissing.textContent = pct < 1 ? "< 1%" : `${pct.toFixed(1)}%`;
+    }
+  }
+
+  const stripDups = document.getElementById("valStripDuplicates");
+  if (stripDups) {
+    const rDup = refProf?.duplicate_row_count ?? refProf?.duplicate_rows ?? 0;
+    const sDup = synthProf?.duplicate_row_count ?? synthProf?.duplicate_rows ?? 0;
+    const totalDup = Number(rDup) + Number(sDup);
+    stripDups.textContent = totalDup === 0 ? "None" : `${formatNum(totalDup)} rows`;
+  }
+
+  const stripIssues = document.getElementById("valStripIssues");
+  if (stripIssues) {
+    stripIssues.textContent = `Found: ${blockersCount + warningsCount}`;
+  }
+
+  // Compact right-side alignment card (NO fabricated percentage!)
+  const alignHead = document.getElementById("valAlignHeadline");
+  const alignSub = document.getElementById("valAlignSub");
+  if (alignHead && alignSub) {
+    if (isBlocked) {
+      alignHead.textContent = "Alignment Needed";
+      alignSub.textContent = missingInSynth > 0 || typeMismatches > 0
+        ? "Map or convert flagged columns."
+        : "Resolve blocking checks to continue.";
+    } else if (extraInSynth > 0 || warningsCount > 0) {
+      alignHead.textContent = "Aligned with Notes";
+      alignSub.textContent = extraInSynth > 0
+        ? `${extraInSynth} extra synthetic column(s).`
+        : `${warningsCount} warning(s) to review.`;
+    } else {
+      alignHead.textContent = "Perfect Alignment";
+      alignSub.textContent = `${matchCols} of ${totalCols} columns matched.`;
     }
   }
 }
@@ -1079,22 +1456,11 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
   if (diagSynthCols) diagSynthCols.textContent = `${synthMissingCols} of ${synthCols} columns affected`;
 
   if (qualityBadge) {
-    const rSent = Number(realProf.suspected_sentinel_cells || 0);
-    const sSent = Number(synthProf.suspected_sentinel_cells || 0);
-    const case14 = (res.validation_report && Array.isArray(res.validation_report.findings))
-      ? res.validation_report.findings.find((f) => f && f.case_number === 14)
-      : null;
-    const totalSent = rSent + sSent || (case14 && case14.evidence ? (Number(case14.evidence.real_sentinel_total || 0) + Number(case14.evidence.synthetic_sentinel_total || 0)) : 0);
-    if (realMissing === 0 && synthMissing === 0 && totalSent === 0) {
+    if (realMissing === 0 && synthMissing === 0) {
       qualityBadge.textContent = "✓ High Data Completeness (100%)";
       qualityBadge.className = "val-quality-badge";
-    } else if (realMissing === 0 && synthMissing === 0 && totalSent > 0) {
-      qualityBadge.textContent = `⚠️ Possible Hidden Missing Values (${formatNum(totalSent)} cells)`;
-      qualityBadge.className = "val-quality-badge pill-action-review";
     } else {
-      qualityBadge.textContent = totalSent > 0
-        ? `⚠️ Missing Values + Possible Sentinels (${formatNum(totalSent)})`
-        : "⚠️ Missing Values Detected";
+      qualityBadge.textContent = "⚠️ Missing Values Detected";
       qualityBadge.className = "val-quality-badge pill-action-review";
     }
   }
@@ -1118,10 +1484,7 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
     : (State.uploadWorkspace.ingestResult?.schema_comparison || []);
 
   const totalCols = comparison.length;
-  const alignedCols = comparison.filter(c => {
-    const st = (c.norm_status || c.status || "").toLowerCase();
-    return st === "match" || st === "numeric_compatible";
-  }).length;
+  const alignedCols = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "match").length;
   const mismatchCols = comparison.filter(c => (c.norm_status || c.status || "").toLowerCase() === "type_mismatch").length;
   const unresolvedCols = comparison.filter(c => {
     const st = (c.norm_status || c.status || "").toLowerCase();
@@ -1160,53 +1523,57 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
 
       let statusBadge = "";
       let rowStatusCategory = "aligned";
+      let synthCell = "";
       if (normStatus === "match") {
         rowStatusCategory = "aligned";
-        statusBadge = `<span class="val-status-quiet"><span class="quiet-dot">●</span> Aligned</span>`;
-      } else if (normStatus === "numeric_compatible") {
-        rowStatusCategory = "aligned";
-        statusBadge = `<span class="val-status-quiet"><span class="quiet-dot">●</span> Compatible (int/float)</span>`;
-      } else if (normStatus === "type_mismatch") {
-        rowStatusCategory = "mismatch";
-        statusBadge = `<span class="val-status-alert alert-warning">⚠️ Type Mismatch</span>`;
-      } else if (normStatus === "extra_in_synth") {
-        rowStatusCategory = "unresolved";
-        statusBadge = `<span class="val-status-alert alert-info">ℹ️ Extra in Synth</span>`;
+        statusBadge = `<span class="s3-status-matched"><span class="s3-status-matched-dot">&#10003;</span> Matched</span>`;
+        synthCell = `<span class="s3-map-col-name">${escapeHtml(colName)}</span><span class="s3-map-type-hint">${escapeHtml(synthType)}</span>`;
       } else {
-        rowStatusCategory = "unresolved";
-        statusBadge = `<span class="val-status-alert alert-danger">❌ Missing in Synthetic</span>`;
-      }
-
-      const isMatchedPair = (normStatus === "match" || normStatus === "numeric_compatible" || normStatus === "type_mismatch");
-      let mappingSelect = `<select class="form-select schema-map-select" data-real-col="${escapeHtml(colName)}" style="padding: 4px 8px; font-size: 0.8rem; border: 1px solid #cbd5e1; border-radius: 6px; background: #ffffff;">`;
-      if (isMatchedPair) {
-        mappingSelect += `<option value="${escapeHtml(colName)}">Auto: ${escapeHtml(colName)}</option>`;
-      } else {
-        mappingSelect += `<option value="">— Unmapped —</option>`;
-      }
-      synthCols.forEach((sc) => {
-        if (sc !== colName) {
-          mappingSelect += `<option value="${escapeHtml(sc)}">Map from: ${escapeHtml(sc)}</option>`;
+        if (normStatus === "type_mismatch") {
+          rowStatusCategory = "mismatch";
+          statusBadge = `<span class="s3-status-warn">Type mismatch</span>`;
+        } else if (normStatus === "extra_in_synth") {
+          rowStatusCategory = "unresolved";
+          statusBadge = `<span class="s3-status-warn">Extra col</span>`;
+        } else {
+          rowStatusCategory = "unresolved";
+          statusBadge = `<span class="s3-status-err">Missing</span>`;
         }
-      });
-      mappingSelect += `</select>`;
 
-      let actionCell = `<div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">${mappingSelect}`;
-      if (normStatus === "type_mismatch" && realType !== "—" && synthType !== "—") {
-        actionCell += `<button type="button" class="btn btn-outline btn-xs btn-convert-type" data-col="${escapeHtml(colName)}" data-target-type="${escapeHtml(realType)}" data-session="${escapeHtml(res.session_id || State.activeSessionId)}" style="padding: 3px 8px; font-size: 0.76rem; border-radius: 6px;" title="Safely convert synthetic column data type to match reference">Convert to ${escapeHtml(realType)}</button>`;
+        let mappingSelect = `<select class="s3-map-select schema-map-select" data-real-col="${escapeHtml(colName)}" aria-label="Map synthetic column to ${escapeHtml(colName)}">
+          <option value="${escapeHtml(colName)}">${normStatus === "type_mismatch" ? escapeHtml(colName) : "Select synthetic column..."}</option>`;
+        synthCols.forEach((sc) => {
+          if (sc !== colName) {
+            mappingSelect += `<option value="${escapeHtml(sc)}">${escapeHtml(sc)}</option>`;
+          }
+        });
+        mappingSelect += `</select>`;
+
+        synthCell = `<div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">${mappingSelect}`;
+        if (normStatus === "type_mismatch" && realType !== "—" && synthType !== "—") {
+          synthCell += `<button type="button" class="wf-btn-ghost btn-convert-type" data-col="${escapeHtml(colName)}" data-target-type="${escapeHtml(realType)}" data-session="${escapeHtml(res.session_id || State.activeSessionId || "")}" style="padding:3px 9px; font-size:0.74rem;" title="Convert synthetic column type to match reference">Convert &rarr; ${escapeHtml(realType)}</button>`;
+        }
+        synthCell += `</div>`;
       }
-      actionCell += `</div>`;
 
       const tr = document.createElement("tr");
       tr.dataset.column = colName.toLowerCase();
       tr.dataset.status = rowStatusCategory;
       tr.innerHTML = `
-        <td style="font-weight: 600; color: #0f172a;">${escapeHtml(colName)}</td>
-        <td><span class="val-type-chip">${escapeHtml(realType)}</span></td>
-        <td><span class="val-type-chip">${escapeHtml(synthType)}</span></td>
+        <td><span class="s3-map-col-name">${escapeHtml(colName)}</span><span class="s3-map-type-hint">${escapeHtml(realType)}</span></td>
+        <td>${synthCell}</td>
         <td>${statusBadge}</td>
-        <td>${actionCell}</td>
+        <td style="text-align:right;"><button type="button" class="s3-row-detail-btn btn-col-view-detail">View Details</button></td>
       `;
+      const detailBtn = tr.querySelector(".btn-col-view-detail");
+      if (detailBtn) {
+        detailBtn.addEventListener("click", () => {
+          openVhColumnModal(
+            { column: colName, realType, synthType, normStatus },
+            res.session_id || State.activeSessionId || ""
+          );
+        });
+      }
       tbody.appendChild(tr);
     });
 
@@ -1270,9 +1637,9 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
             const tr = sel.closest("tr");
             if (tr) {
               tr.dataset.status = "aligned";
-              const statusTd = tr.querySelector("td:nth-child(4)");
+              const statusTd = tr.querySelector("td:nth-child(3)");
               if (statusTd) {
-                statusTd.innerHTML = `<span class="val-status-quiet"><span class="quiet-dot">●</span> Aligned (Mapped)</span>`;
+                statusTd.innerHTML = `<span class="s3-status-matched"><span class="s3-status-matched-dot">&#10003;</span> Mapped</span>`;
               }
             }
 
@@ -1330,29 +1697,13 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
   renderDataPreviewTable("previewRealHead", "previewRealBody", res.real_preview);
   renderDataPreviewTable("previewSynthHead", "previewSynthBody", res.synth_preview);
 
-  // Populate Downstream Target Column Selector for Screen 4 strictly from aligned columns
+  // Populate Downstream Target Column Selector for Screen 4
   const targetSelect = document.getElementById("cfgTargetColumn");
-  const posWrap = document.getElementById("cfgPositiveLabelWrap");
-  const posSelect = document.getElementById("cfgPositiveLabel");
-  const posHint = document.getElementById("cfgPositiveLabelHint");
   if (targetSelect) {
-    targetSelect.innerHTML = `<option value="">-- Skip predictive model comparison --</option>`;
-    const alignedCols = (res.validation_report && res.validation_report.harmonization_summary && Array.isArray(res.validation_report.harmonization_summary.aligned_features))
-      ? res.validation_report.harmonization_summary.aligned_features
-      : Object.keys(realProf.inferred_types || {});
-    alignedCols.forEach((col) => {
-      const opt = document.createElement("option");
-      opt.value = col;
-      opt.textContent = col;
-      targetSelect.appendChild(opt);
+    targetSelect.innerHTML = `<option value="">&mdash; None (skip predictive performance comparison) &mdash;</option>`;
+    Object.keys(realProf.inferred_types || {}).forEach((col) => {
+      targetSelect.innerHTML += `<option value="${col}">${col}</option>`;
     });
-    if (posWrap) posWrap.style.display = "none";
-    if (posSelect) posSelect.innerHTML = `<option value="">-- Select positive class --</option>`;
-    targetSelect.dataset.sessionId = res.session_id || "";
-    targetSelect.onchange = () => {
-      const sid = targetSelect.dataset.sessionId || (State.uploadWorkspace && State.uploadWorkspace.currentIngestResult && State.uploadWorkspace.currentIngestResult.session_id) || "";
-      populatePositiveLabelSelect(sid, targetSelect.value, posWrap, posSelect, null, posHint);
-    };
   }
 
   // Render Step 2 Validation Report
@@ -1369,115 +1720,319 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
   }
 }
 
+// Pinpointed Validate & Harmonize Detail Modal (zero essays)
+let _vhModalBound = false;
+let _vhLastTrigger = null;
+
+function initVhModal() {
+  if (_vhModalBound) return;
+  const modal = document.getElementById("vhDetailModal");
+  if (!modal) return;
+  _vhModalBound = true;
+  document.getElementById("btnCloseVhModal")?.addEventListener("click", closeVhDetailModal);
+  document.getElementById("btnDismissVhModal")?.addEventListener("click", closeVhDetailModal);
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closeVhDetailModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !modal.classList.contains("hidden")) {
+      closeVhDetailModal();
+    }
+  });
+}
+
+function closeVhDetailModal() {
+  const modal = document.getElementById("vhDetailModal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  document.body.style.overflow = "";
+  if (_vhLastTrigger && typeof _vhLastTrigger.focus === "function") {
+    _vhLastTrigger.focus();
+    _vhLastTrigger = null;
+  }
+}
+
+function cleanFindingTitle(raw) {
+  if (!raw) return "Validation check";
+  return String(raw)
+    .replace(/^Checking whether the columns match:\s*/i, "")
+    .replace(/^Checking\s+[^:]+:\s*/i, "")
+    .trim();
+}
+
+function firstSentence(text) {
+  if (!text) return "";
+  const s = String(text).trim();
+  const m = s.match(/^(.+?[.!?])(\s|$)/);
+  return m ? m[1] : s;
+}
+
+function openVhFindingModal(f, sessionId, triggerEl = null) {
+  initVhModal();
+  const modal = document.getElementById("vhDetailModal");
+  const titleEl = document.getElementById("vhDetailModalTitle");
+  const badgeEl = document.getElementById("vhDetailModalBadge");
+  const bodyEl = document.getElementById("vhDetailModalBody");
+  const actionsEl = document.getElementById("vhDetailModalActions");
+  if (!modal || !titleEl || !badgeEl || !bodyEl || !actionsEl) return;
+
+  _vhLastTrigger = triggerEl || document.activeElement;
+
+  const sev = String(f.severity || "").toLowerCase();
+  const isBlocker = f.action_state === "Action required" || sev === "hard_blocker";
+  const isWarning = !isBlocker && (f.action_state === "Please review" || sev === "warning");
+  const sevClass = isBlocker ? "blocker" : (isWarning ? "warning" : "passed");
+  const badgeText = isBlocker ? "Blocking · Action required" : (isWarning ? "Warning · Review" : "Passed · Info");
+
+  const title = cleanFindingTitle(f.plain_title || CASE_TITLES[f.case_number] || f.case_title || "Validation finding");
+  titleEl.textContent = title;
+  badgeEl.className = `vh-modal-status-pill ${sevClass}`;
+  badgeEl.textContent = badgeText;
+
+  // Build ONLY pinpointed, evidence-backed fields
+  const issueText = firstSentence(f.what_observed || f.explanation || "");
+  const cols = Array.isArray(f.affected_columns) ? f.affected_columns.filter(Boolean) : [];
+  const dsRaw = String(f.affected_dataset || "").toLowerCase();
+  const dsLabel = dsRaw === "real" ? "Reference dataset" : (dsRaw === "synthetic" ? "Synthetic dataset" : (dsRaw === "both" ? "Both datasets" : ""));
+  const statusLabel = isBlocker
+    ? "Error — blocks analysis until resolved"
+    : (isWarning ? "Warning — review recommended" : "Passed — no action required");
+  const actionText = firstSentence(f.recommended_action || f.action_reason || (isBlocker ? "" : "None required."));
+
+  let fieldsHtml = `<div class="vh-field-grid">`;
+  if (issueText) {
+    fieldsHtml += `<div class="vh-field"><span class="vh-field-label">Issue</span><span class="vh-field-value">${escapeHtml(issueText)}</span></div>`;
+  }
+  if (cols.length > 0 || dsLabel) {
+    const chips = [];
+    if (dsLabel) chips.push(`<span class="s3-affected-chip" style="font-family:inherit;font-weight:600;">${escapeHtml(dsLabel)}</span>`);
+    cols.slice(0, 8).forEach((c) => chips.push(`<span class="s3-affected-chip">${escapeHtml(c)}</span>`));
+    if (cols.length > 8) chips.push(`<span class="s3-affected-chip">+${cols.length - 8} more</span>`);
+    fieldsHtml += `<div class="vh-field"><span class="vh-field-label">Affected</span><div class="vh-chip-list">${chips.join("")}</div></div>`;
+  }
+  fieldsHtml += `<div class="vh-field"><span class="vh-field-label">Status</span><span class="vh-field-value">${escapeHtml(statusLabel)}</span></div>`;
+  if (actionText) {
+    fieldsHtml += `<div class="vh-field"><span class="vh-field-label">Action</span><span class="vh-field-value">${escapeHtml(actionText)}</span></div>`;
+  }
+  fieldsHtml += `</div>`;
+
+  if (f.evidence && typeof f.evidence === "object" && Object.keys(f.evidence).length > 0) {
+    fieldsHtml += `
+      <details class="vh-evidence-details">
+        <summary>Technical evidence</summary>
+        <pre class="vh-evidence-pre">${escapeHtml(JSON.stringify(f.evidence, null, 2))}</pre>
+      </details>
+    `;
+  }
+
+  bodyEl.innerHTML = fieldsHtml;
+
+  // Wire ONLY real backend-supported actions
+  actionsEl.innerHTML = "";
+  const acts = Array.isArray(f.available_actions) ? f.available_actions : [];
+  acts.forEach((act) => {
+    if (act === "exclude_column" && cols.length > 0 && sessionId) {
+      cols.slice(0, 3).forEach((col) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "wf-btn-ghost";
+        b.style.cssText = "padding:6px 12px;font-size:0.8rem;";
+        b.textContent = `Exclude ${col}`;
+        b.addEventListener("click", async () => {
+          b.disabled = true;
+          b.textContent = "Excluding...";
+          try {
+            const res = await API.resolveExcludeColumn(sessionId, col);
+            closeVhDetailModal();
+            if (res && res.validation_report) renderValidationReport(res.validation_report, sessionId);
+          } catch (err) {
+            alert(`Failed to exclude column: ${err.message}`);
+            b.disabled = false;
+            b.textContent = `Exclude ${col}`;
+          }
+        });
+        actionsEl.appendChild(b);
+      });
+    } else if ((act === "map_column" || act === "confirm_semantic_mapping" || act === "review_mapping" || act === "convert_type")) {
+      const label = act === "convert_type" ? "Fix in Schema Mapping" : "Open Schema Mapping";
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "wf-btn-primary";
+      b.style.cssText = "padding:6px 14px;font-size:0.8rem;";
+      b.textContent = label;
+      b.addEventListener("click", () => {
+        closeVhDetailModal();
+        document.getElementById("sectionQ4Harmonization")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      actionsEl.appendChild(b);
+    } else if (act === "replace_dataset") {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "wf-btn-primary";
+      b.style.cssText = "padding:6px 14px;font-size:0.8rem;";
+      b.textContent = "Replace Dataset";
+      b.addEventListener("click", () => {
+        closeVhDetailModal();
+        goToWorkflowScreen(2);
+      });
+      actionsEl.appendChild(b);
+    }
+  });
+
+  modal.classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+  document.getElementById("btnCloseVhModal")?.focus();
+}
+
+function openVhColumnModal(item, sessionId) {
+  initVhModal();
+  const modal = document.getElementById("vhDetailModal");
+  const titleEl = document.getElementById("vhDetailModalTitle");
+  const badgeEl = document.getElementById("vhDetailModalBadge");
+  const bodyEl = document.getElementById("vhDetailModalBody");
+  const actionsEl = document.getElementById("vhDetailModalActions");
+  if (!modal || !titleEl || !badgeEl || !bodyEl || !actionsEl) return;
+
+  _vhLastTrigger = document.activeElement;
+
+  const col = item.column || "Column";
+  const rType = item.realType || "—";
+  const sType = item.synthType || "—";
+  const st = String(item.normStatus || "").toLowerCase();
+
+  let badgeClass = "passed";
+  let badgeText = "Matched";
+  let issue = "Column names and data types match.";
+  let statusText = "Aligned — no action needed";
+  let actionText = "None required.";
+  if (st === "type_mismatch") {
+    badgeClass = "warning";
+    badgeText = "Type mismatch";
+    issue = `Reference is ${rType}, synthetic is ${sType}.`;
+    statusText = "Warning — incompatible types";
+    actionText = `Convert synthetic '${col}' to ${rType} or exclude it.`;
+  } else if (st === "extra_in_synth") {
+    badgeClass = "warning";
+    badgeText = "Extra in synthetic";
+    issue = `Present in synthetic dataset only; no matching reference column.`;
+    statusText = "Warning — ignored unless mapped";
+    actionText = "Map to a reference column or leave excluded.";
+  } else if (st !== "match") {
+    badgeClass = "blocker";
+    badgeText = "Missing in synthetic";
+    issue = `Reference column '${col}' is missing from the synthetic dataset.`;
+    statusText = "Unresolved — cannot compare directly";
+    actionText = "Map a matching synthetic column or exclude it.";
+  }
+
+  titleEl.textContent = col;
+  badgeEl.className = `vh-modal-status-pill ${badgeClass}`;
+  badgeEl.textContent = badgeText;
+
+  bodyEl.innerHTML = `
+    <div class="vh-compare-strip">
+      <div class="vh-compare-side">
+        <span class="vh-compare-role">Reference</span>
+        <span class="vh-compare-col">${escapeHtml(st === "extra_in_synth" ? "—" : col)}</span>
+        <span class="vh-compare-type">${escapeHtml(st === "extra_in_synth" ? "Not present" : rType)}</span>
+      </div>
+      <span style="color:#4b6357;font-weight:700;" aria-hidden="true">&harr;</span>
+      <div class="vh-compare-side">
+        <span class="vh-compare-role">Synthetic</span>
+        <span class="vh-compare-col">${escapeHtml(st === "missing_in_synth" ? "—" : col)}</span>
+        <span class="vh-compare-type">${escapeHtml(st === "missing_in_synth" ? "Not present" : sType)}</span>
+      </div>
+    </div>
+    <div class="vh-field-grid">
+      <div class="vh-field"><span class="vh-field-label">Issue</span><span class="vh-field-value">${escapeHtml(issue)}</span></div>
+      <div class="vh-field"><span class="vh-field-label">Affected</span><div class="vh-chip-list"><span class="s3-affected-chip">${escapeHtml(col)}</span></div></div>
+      <div class="vh-field"><span class="vh-field-label">Status</span><span class="vh-field-value">${escapeHtml(statusText)}</span></div>
+      <div class="vh-field"><span class="vh-field-label">Action</span><span class="vh-field-value">${escapeHtml(actionText)}</span></div>
+    </div>
+  `;
+
+  actionsEl.innerHTML = "";
+  if (st === "type_mismatch" && rType !== "—" && sessionId) {
+    const btnConv = document.createElement("button");
+    btnConv.type = "button";
+    btnConv.className = "wf-btn-primary";
+    btnConv.style.cssText = "padding:6px 14px;font-size:0.8rem;";
+    btnConv.textContent = `Convert to ${rType}`;
+    btnConv.addEventListener("click", async () => {
+      btnConv.disabled = true;
+      btnConv.textContent = "Converting...";
+      try {
+        const resType = await API.resolveColumnType(sessionId, col, rType);
+        closeVhDetailModal();
+        if (resType && resType.validation_report) {
+          renderValidationReport(resType.validation_report, sessionId);
+        }
+      } catch (err) {
+        alert(`Type conversion failed: ${err.message}`);
+        btnConv.disabled = false;
+        btnConv.textContent = `Convert to ${rType}`;
+      }
+    });
+    actionsEl.appendChild(btnConv);
+  }
+  if (st !== "match" && sessionId) {
+    const btnEx = document.createElement("button");
+    btnEx.type = "button";
+    btnEx.className = "wf-btn-ghost";
+    btnEx.style.cssText = "padding:6px 12px;font-size:0.8rem;";
+    btnEx.textContent = `Exclude ${col}`;
+    btnEx.addEventListener("click", async () => {
+      btnEx.disabled = true;
+      btnEx.textContent = "Excluding...";
+      try {
+        const resEx = await API.resolveExcludeColumn(sessionId, col);
+        closeVhDetailModal();
+        if (resEx && resEx.validation_report) {
+          renderValidationReport(resEx.validation_report, sessionId);
+        }
+      } catch (err) {
+        alert(`Failed to exclude column: ${err.message}`);
+        btnEx.disabled = false;
+        btnEx.textContent = `Exclude ${col}`;
+      }
+    });
+    actionsEl.appendChild(btnEx);
+  }
+
+  modal.classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+  document.getElementById("btnCloseVhModal")?.focus();
+}
+
 function renderValidationReport(report, sessionId) {
   if (!report) return;
   State.uploadWorkspace.currentValidationReport = report;
+  initVhModal();
 
-  // 1. Dataset Versions & Ingestion Status Badges (Question 1)
+  // 1. Version & Dataset Status Badges
   const workbenchVersionEl = document.getElementById("valWorkbenchVersion");
-  if (workbenchVersionEl) {
-    workbenchVersionEl.textContent = `Dataset: v${report.dataset_version || 1}`;
-  }
+  if (workbenchVersionEl) workbenchVersionEl.textContent = `v${report.dataset_version || 1}`;
   const headerVersionEl = document.getElementById("headerDatasetVersion");
-  if (headerVersionEl) {
-    headerVersionEl.textContent = `Dataset: v${report.dataset_version || 1}`;
-  }
+  if (headerVersionEl) headerVersionEl.textContent = `Dataset: v${report.dataset_version || 1}`;
   const harmBadge = document.getElementById("harmWorkingVersionBadge");
-  if (harmBadge) {
-    harmBadge.textContent = `Working Dataset: v${report.dataset_version || 1}`;
-  }
+  if (harmBadge) harmBadge.textContent = `v${report.dataset_version || 1}`;
 
-  const valRealBadge = document.getElementById("valRealStatusBadge");
-  if (valRealBadge) {
-    valRealBadge.innerHTML = `<span class="badge-dot">●</span> Loaded successfully`;
-    valRealBadge.className = "dsc-status-badge dsc-badge-success";
-  }
-  const valSynthBadge = document.getElementById("valSynthStatusBadge");
-  if (valSynthBadge) {
-    valSynthBadge.innerHTML = `<span class="badge-dot">●</span> Loaded successfully`;
-    valSynthBadge.className = "dsc-status-badge dsc-badge-success";
-  }
-
-  // 2. The Four Validation Tiers (Question 2)
-  const tiers = report.tier_statuses || {};
-
-  // Tier 1: Readable
-  const t1 = tiers.tier1_readable || {};
-  const t1Passed = (t1.status || "passed") === "passed";
-  const tierCard1 = document.getElementById("tierCard1");
-  const tier1Badge = document.getElementById("tier1StatusBadge");
-  const tier1Desc = document.getElementById("tier1Desc");
-  if (tierCard1) tierCard1.className = `tier-card ${t1Passed ? "tier-card-passed" : "tier-card-blocked"}`;
-  if (tier1Badge) {
-    tier1Badge.className = `tier-status-pill ${t1Passed ? "tier-pill-passed" : "tier-pill-blocked"}`;
-    tier1Badge.textContent = t1Passed ? "✓ Passed" : "🛑 Blocked";
-  }
-  if (tier1Desc && t1.details) tier1Desc.textContent = t1.details;
-
-  // Tier 2: Alignable
-  const t2 = tiers.tier2_alignable || {};
-  const t2Status = t2.status || "aligned";
-  const tierCard2 = document.getElementById("tierCard2");
-  const tier2Badge = document.getElementById("tier2StatusBadge");
-  const tier2Desc = document.getElementById("tier2Desc");
-  if (tierCard2) {
-    tierCard2.className = `tier-card ${t2Status === "aligned" ? "tier-card-passed" : t2Status === "partially_aligned" ? "tier-card-warning" : "tier-card-blocked"}`;
-  }
-  if (tier2Badge) {
-    tier2Badge.className = `tier-status-pill ${t2Status === "aligned" ? "tier-pill-passed" : t2Status === "partially_aligned" ? "tier-pill-warning" : "tier-pill-blocked"}`;
-    tier2Badge.textContent = t2Status === "aligned" ? "✓ Aligned" : t2Status === "partially_aligned" ? "⚠️ Partially Aligned" : "🛑 Blocked";
-  }
-  if (tier2Desc) {
-    tier2Desc.textContent = t2Status === "aligned"
-      ? "Shared feature names and data types are aligned for analysis."
-      : t2Status === "partially_aligned"
-      ? "Some features or types differ. Harmonization workspace below enables alignment."
-      : "Feature schemas are incompatible or share zero common columns.";
-  }
-
-  // Tier 3: Comparable
-  const t3 = tiers.tier3_comparable || {};
-  const t3Status = t3.status || "provisional_unverified";
-  const tierCard3 = document.getElementById("tierCard3");
-  const tier3Badge = document.getElementById("tier3StatusBadge");
-  const tier3Desc = document.getElementById("tier3Desc");
-  if (tierCard3) {
-    tierCard3.className = `tier-card ${t3Status === "confirmed" ? "tier-card-passed" : t3Status === "provisional_unverified" ? "tier-card-warning" : "tier-card-blocked"}`;
-  }
-  if (tier3Badge) {
-    tier3Badge.className = `tier-status-pill ${t3Status === "confirmed" ? "tier-pill-passed" : t3Status === "provisional_unverified" ? "tier-pill-warning" : "tier-pill-blocked"}`;
-    tier3Badge.textContent = t3Status === "confirmed" ? "✓ Confirmed" : t3Status === "provisional_unverified" ? "⚠️ Provisional" : "🛑 Incompatible";
-  }
-  if (tier3Desc) {
-    tier3Desc.textContent = t3Status === "confirmed"
-      ? "Established reference context confirms real and synthetic data represent the same target population."
-      : "Column alignment does NOT prove identical populations. Findings will evaluate fidelity within this sampled scope.";
-  }
-
-  // Tier 4: Eligible
-  const t4 = tiers.tier4_eligible || {};
-  const t4Status = t4.status || "eligible";
-  const tierCard4 = document.getElementById("tierCard4");
-  const tier4Badge = document.getElementById("tier4StatusBadge");
-  const tier4Desc = document.getElementById("tier4Desc");
-  if (tierCard4) {
-    tierCard4.className = `tier-card ${t4Status === "eligible" ? "tier-card-passed" : t4Status === "partially_eligible" ? "tier-card-warning" : "tier-card-blocked"}`;
-  }
-  if (tier4Badge) {
-    tier4Badge.className = `tier-status-pill ${t4Status === "eligible" ? "tier-pill-passed" : t4Status === "partially_eligible" ? "tier-pill-warning" : "tier-pill-blocked"}`;
-    tier4Badge.textContent = t4Status === "eligible" ? "✓ Eligible" : t4Status === "partially_eligible" ? "⚠️ Partially Eligible" : "🛑 Blocked";
-  }
-  if (tier4Desc) {
-    tier4Desc.textContent = t4Status === "eligible"
-      ? "Sample sizes (N ≥ 30) and feature types are suitable for statistical equivalence and gap analysis."
-      : "Sample size or feature constraints may limit specific analytical modules.";
-  }
-
-  // 3. Question 3: What did the system find? Overall Summary Banner
   const blockersCount = (report.finding_counts && report.finding_counts.hard_blocker) || 0;
   const warningsCount = (report.finding_counts && report.finding_counts.warning) || 0;
-  const infoCount = (report.finding_counts && report.finding_counts.informational) || 0;
+  const isBlocked = report.validation_status === "blocked" || blockersCount > 0;
 
+  const valRealBadge = document.getElementById("valRealStatusBadge");
+  const valSynthBadge = document.getElementById("valSynthStatusBadge");
+  if (valRealBadge) {
+    valRealBadge.innerHTML = isBlocked ? "&#9888; Review" : "&#10003; Valid";
+    valRealBadge.className = `s3-ds-pill ${isBlocked ? "error" : "valid"}`;
+  }
+  if (valSynthBadge) {
+    valSynthBadge.innerHTML = isBlocked ? "&#10005; Action Req." : (warningsCount > 0 ? "&#9888; Review" : "&#10003; Valid");
+    valSynthBadge.className = `s3-ds-pill ${isBlocked ? "error" : (warningsCount > 0 ? "warning" : "valid")}`;
+  }
+
+  // 2. Readiness Banner & Proceed Gate
   updateCompatibilityBanner(
     report.schema_status || (State.uploadWorkspace.ingestResult?.schema_status),
     report,
@@ -1486,427 +2041,169 @@ function renderValidationReport(report, sessionId) {
 
   const btnProceed = document.getElementById("btnValProceedToAudit");
   const blockerHint = document.getElementById("valBlockerHint");
-  const isBlocked = report.validation_status === "blocked" || blockersCount > 0;
-
-  if (isBlocked) {
-    if (btnProceed) {
-      btnProceed.disabled = true;
-      btnProceed.style.opacity = "0.5";
-      btnProceed.title = "Resolve blocking validation issues first";
+  if (btnProceed) {
+    if (!btnProceed.dataset.hasProceedConfigListener) {
+      btnProceed.dataset.hasProceedConfigListener = "true";
+      btnProceed.addEventListener("click", () => {
+        if (btnProceed.disabled) return;
+        const curr = State.uploadWorkspace.currentValidationReport;
+        if (curr && (curr.validation_status === "blocked" || ((curr.finding_counts?.hard_blocker) || 0) > 0)) {
+          return;
+        }
+        goToWorkflowScreen(4);
+      });
     }
-    if (blockerHint) blockerHint.textContent = `${blockersCount} blocker(s) must be resolved`;
-  } else {
-    if (btnProceed) {
-      btnProceed.disabled = false;
-      btnProceed.style.opacity = "1";
-      btnProceed.title = "Proceed to configure target column and audit parameters";
-      if (!btnProceed.dataset.hasRunAuditListener) {
-        btnProceed.dataset.hasRunAuditListener = "true";
-        btnProceed.addEventListener("click", () => {
-          // Refresh aligned target options from latest validation report before opening Step 4
-          const latestVr = State.uploadWorkspace.currentValidationReport;
-          const targetSelect = document.getElementById("cfgTargetColumn");
-          if (targetSelect && latestVr && latestVr.harmonization_summary && Array.isArray(latestVr.harmonization_summary.aligned_features)) {
-            const prevVal = targetSelect.value;
-            targetSelect.innerHTML = `<option value="">-- Skip predictive model comparison --</option>`;
-            latestVr.harmonization_summary.aligned_features.forEach((col) => {
-              const opt = document.createElement("option");
-              opt.value = col;
-              opt.textContent = col;
-              if (col === prevVal) opt.selected = true;
-              targetSelect.appendChild(opt);
-            });
-          }
-          goToWorkflowScreen(4);
-        });
-      }
-    }
-    if (blockerHint) blockerHint.textContent = "";
+    btnProceed.disabled = isBlocked;
+    btnProceed.title = isBlocked ? "Resolve blocking validation issues first" : "Continue to Step 4: Run Analysis";
+  }
+  if (blockerHint) {
+    blockerHint.textContent = isBlocked ? `${blockersCount} blocker(s) must be resolved` : "";
   }
 
-  // 4. Organize Findings into Three Understandable Categories
+  // 3. Compact Validation Findings List (1 line per finding, zero essays)
   const issuesCenter = document.getElementById("valIssuesCenter");
   const countLabel = document.getElementById("valIssuesCountLabel");
-  const findings = report.findings || [];
-  const findingsSub = document.getElementById("findingsSubtitle");
-
+  const findings = Array.isArray(report.findings) ? report.findings : [];
   if (countLabel) {
-    countLabel.textContent = `${findings.length} finding${findings.length === 1 ? '' : 's'}`;
+    countLabel.textContent = `${findings.length} check${findings.length === 1 ? "" : "s"}`;
   }
 
-  const cannotContinue = findings.filter(f => f.action_state === "Action required" || f.severity === "hard_blocker");
-  const needsAttention = findings.filter(f => f.action_state === "Please review" || f.severity === "warning");
-  const readyToContinue = findings.filter(f => f.action_state === "No action needed" || f.severity === "informational" || f.severity === "passed");
+  const blocking = findings.filter((f) => f.action_state === "Action required" || f.severity === "hard_blocker");
+  const warnings = findings.filter((f) => !blocking.includes(f) && (f.action_state === "Please review" || f.severity === "warning"));
+  const passed = findings.filter((f) => !blocking.includes(f) && !warnings.includes(f));
 
-  if (findingsSub) {
-    if (cannotContinue.length > 0) {
-      findingsSub.textContent = `Found ${cannotContinue.length} issue(s) that must be resolved before the comparison can proceed.`;
-    } else if (needsAttention.length > 0) {
-      findingsSub.textContent = `Found ${needsAttention.length} item(s) to review. You can adjust them below or proceed.`;
-    } else {
-      findingsSub.textContent = "All validation checks passed. Your datasets are ready for analysis.";
+  const activeFilter = document.querySelector("#valFindingsFilterBar .s3-fpill.active")?.getAttribute("data-fsev") || "all";
+
+  function buildFindingRow(f, kind) {
+    const label = kind === "blocker" ? "Blocking" : (kind === "warning" ? "Warning" : "Passed");
+    const title = cleanFindingTitle(f.plain_title || CASE_TITLES[f.case_number] || f.case_title || "Validation check");
+    const cols = Array.isArray(f.affected_columns) ? f.affected_columns.filter(Boolean) : [];
+    const ds = f.affected_dataset === "real" ? "Reference" : (f.affected_dataset === "synthetic" ? "Synthetic" : (f.affected_dataset === "both" ? "Both" : ""));
+    const chips = [];
+    if (cols.length > 0) {
+      chips.push(`<span class="s3-affected-chip">${escapeHtml(cols[0])}</span>`);
+      if (cols.length > 1) chips.push(`<span class="s3-affected-chip">+${cols.length - 1}</span>`);
+    } else if (ds) {
+      chips.push(`<span class="s3-affected-chip" style="font-family:inherit;">${escapeHtml(ds)}</span>`);
     }
-  }
-
-  function renderFindingItem(f, categoryType) {
-    const plainTitle = escapeHtml(f.plain_title || CASE_TITLES[f.case_number] || f.case_title || "Validation finding");
-    const whatObserved = escapeHtml(f.what_observed || f.explanation || "Inspection completed.");
-    const whyMatters = escapeHtml(f.why_it_matters || "Affects downstream comparison fidelity.");
-    const nextStep = escapeHtml(f.recommended_action || f.action_reason || "No user intervention required.");
-
-    let pillClass = "pill-action-ok";
-    let pillText = "Passed";
-    if (categoryType === "blocker") {
-      pillClass = "pill-action-req";
-      pillText = "Cannot continue yet";
-    } else if (categoryType === "warning") {
-      pillClass = "pill-action-review";
-      pillText = "Needs attention";
-    }
-
-    // Action buttons
-    let actionsHtml = "";
-    if (f.available_actions && f.available_actions.length > 0) {
-      actionsHtml = `<div class="step2-issue-actions">`;
-      f.available_actions.forEach(act => {
-        if (act === "exclude_column" && f.affected_columns) {
-          f.affected_columns.forEach(col => {
-            actionsHtml += `<button class="btn btn-outline btn-sm btn-resolve-exclude" data-col="${escapeHtml(col)}" data-session="${escapeHtml(sessionId)}" type="button">Exclude column: ${escapeHtml(col)}</button>`;
-          });
-        } else if (act === "confirm_semantic_mapping" || act === "review_mapping") {
-          actionsHtml += `<button class="btn btn-outline btn-sm" onclick="document.getElementById('sectionQ4Harmonization')?.scrollIntoView({behavior: 'smooth'})" type="button">Review column mapping</button>`;
-        } else if (act === "convert_type" && f.affected_columns) {
-          f.affected_columns.forEach(col => {
-            actionsHtml += `<button class="btn btn-outline btn-sm" onclick="document.getElementById('sectionQ4Harmonization')?.scrollIntoView({behavior: 'smooth'})" type="button">Convert data type for: ${escapeHtml(col)}</button>`;
-          });
-        } else if (act === "normalize_sentinels" && f.evidence && Array.isArray(f.evidence.detected_tokens) && f.evidence.detected_tokens.length > 0) {
-          const toks = f.evidence.detected_tokens;
-          actionsHtml += `<button class="btn btn-outline btn-sm btn-resolve-sentinels" data-tokens="${escapeHtml(JSON.stringify(toks))}" data-session="${escapeHtml(sessionId)}" type="button">Normalize sentinels (${escapeHtml(toks.join(", "))})</button>`;
-        } else if (act === "promote_header_row" && f.evidence && f.evidence.role) {
-          actionsHtml += `<button class="btn btn-outline btn-sm btn-resolve-header-row" data-role="${escapeHtml(f.evidence.role)}" data-session="${escapeHtml(sessionId)}" type="button">Use row 1 as header (${escapeHtml(f.evidence.role)})</button>`;
-        } else if (act === "replace_dataset") {
-          actionsHtml += `<button class="btn btn-outline btn-sm" onclick="goToWorkflowScreen(2)" type="button">Upload replacement dataset</button>`;
-        }
-      });
-      actionsHtml += `</div>`;
-    }
-
-    // Expandable technical diagnostic
-    let techDetailsHtml = "";
-    if (f.evidence && Object.keys(f.evidence).length > 0) {
-      techDetailsHtml = `
-        <details style="margin-top: 6px; font-size: 0.78rem; color: #64748b;">
-          <summary style="cursor: pointer; font-weight: 500; color: #475569;">View technical evidence</summary>
-          <pre class="issue-evidence" style="overflow-x: auto; max-height: 120px; margin-top: 4px; font-size: 0.74rem;">${escapeHtml(JSON.stringify(f.evidence, null, 2))}</pre>
-        </details>
-      `;
-    }
-
     return `
-      <div class="step2-issue-card" id="${escapeHtml(f.id || '')}">
-        <div class="step2-issue-header">
-          <div class="step2-issue-title">${plainTitle}</div>
-          <span class="step2-issue-status-pill ${pillClass}">${pillText}</span>
-        </div>
-        <div class="step2-issue-body">
-          <div class="step2-issue-q-row">
-            <span class="step2-issue-q-label">What the system found</span>
-            <span class="step2-issue-q-text">${whatObserved}</span>
-          </div>
-          <div class="step2-issue-q-row">
-            <span class="step2-issue-q-label">Why it matters</span>
-            <span class="step2-issue-q-text">${whyMatters}</span>
-          </div>
-          <div class="step2-issue-q-row">
-            <span class="step2-issue-q-label">What you should do next</span>
-            <span class="step2-issue-q-text">${nextStep}</span>
-          </div>
-        </div>
-        ${techDetailsHtml}
-        ${actionsHtml}
+      <div class="s3-finding-row sev-${kind}" data-finding-id="${escapeHtml(f.id || "")}">
+        <span class="s3-finding-badge ${kind}">${label}</span>
+        <span class="s3-finding-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
+        <div class="s3-finding-affected">${chips.join("")}</div>
+        <button type="button" class="s3-row-detail-btn btn-finding-detail">View Details</button>
       </div>
     `;
   }
 
-  if (issuesCenter) {
-    let categoriesHtml = "";
+  function renderFilteredFindings(filterKey) {
+    if (!issuesCenter) return;
+    let html = "";
+    const showBlockers = filterKey === "all" || filterKey === "blocker";
+    const showWarnings = filterKey === "all" || filterKey === "warning";
+    const showPassed = filterKey === "all" || filterKey === "passed";
 
-    // Category 1: Cannot continue yet (Blocking problems)
-    if (cannotContinue.length > 0) {
-      categoriesHtml += `
-        <div class="step2-category-card cat-blocker">
-          <div class="step2-category-header">
-            <div class="step2-category-title-group">
-              <span class="step2-category-title">Cannot continue yet</span>
-              <span class="step2-category-badge">${cannotContinue.length} issue${cannotContinue.length === 1 ? '' : 's'}</span>
-            </div>
-            <span style="font-size: 0.8rem; color: #991b1b;">Action required to proceed</span>
-          </div>
-          <div class="step2-category-list">
-            ${cannotContinue.map(f => renderFindingItem(f, "blocker")).join("")}
-          </div>
-        </div>
-      `;
+    const rowMap = new Map();
+    if (showBlockers) {
+      blocking.forEach((f, idx) => {
+        const key = f.id || `b-${idx}`;
+        rowMap.set(key, f);
+        html += buildFindingRow(Object.assign({}, f, { id: key }), "blocker");
+      });
     }
-
-    // Category 2: Needs your attention (Resolvable issues / warnings)
-    if (needsAttention.length > 0) {
-      categoriesHtml += `
-        <div class="step2-category-card cat-warning">
-          <div class="step2-category-header">
-            <div class="step2-category-title-group">
-              <span class="step2-category-title">Needs your attention</span>
-              <span class="step2-category-badge">${needsAttention.length} item${needsAttention.length === 1 ? '' : 's'}</span>
-            </div>
-            <span style="font-size: 0.8rem; color: #92400e;">Please review</span>
-          </div>
-          <div class="step2-category-list">
-            ${needsAttention.map(f => renderFindingItem(f, "warning")).join("")}
-          </div>
-        </div>
-      `;
+    if (showWarnings) {
+      warnings.forEach((f, idx) => {
+        const key = f.id || `w-${idx}`;
+        rowMap.set(key, f);
+        html += buildFindingRow(Object.assign({}, f, { id: key }), "warning");
+      });
     }
-
-    // Category 3: Ready to continue (Passed checks)
-    const passedList = readyToContinue.length > 0 ? readyToContinue : [
-      {
-        id: "check-readability",
-        case_title: "File Readability Verified",
-        plain_title: "Both files opened and parsed cleanly",
-        what_observed: "Both reference and synthetic dataset files were parsed successfully into tabular data.",
-        why_it_matters: "Confirms character encoding, delimiters, and file headers are intact.",
-        recommended_action: "No action needed. Ready for schema comparison."
-      },
-      {
-        id: "check-schema",
-        case_title: "Column Schema Aligned",
-        plain_title: "Columns and data types are aligned",
-        what_observed: "Feature schemas between reference and synthetic datasets are mapped and ready for analysis.",
-        why_it_matters: "Ensures statistical metrics evaluate corresponding attributes.",
-        recommended_action: "No action needed."
+    if (showPassed) {
+      if (filterKey === "passed") {
+        passed.forEach((f, idx) => {
+          const key = f.id || `p-${idx}`;
+          rowMap.set(key, f);
+          html += buildFindingRow(Object.assign({}, f, { id: key }), "passed");
+        });
+      } else if (passed.length > 0) {
+        const passedRows = passed.map((f, idx) => {
+          const key = f.id || `p-${idx}`;
+          rowMap.set(key, f);
+          return buildFindingRow(Object.assign({}, f, { id: key }), "passed");
+        }).join("");
+        html += `
+          <details class="s3-passed-fold">
+            <summary>
+              <span>&#10003; ${passed.length} check${passed.length === 1 ? "" : "s"} passed</span>
+              <span style="font-size:0.75rem;color:#3f6351;font-weight:500;">Show</span>
+            </summary>
+            <div class="s3-passed-fold-list">${passedRows}</div>
+          </details>
+        `;
       }
-    ];
-
-    categoriesHtml += `
-      <div class="step2-category-card cat-passed">
-        <div class="step2-category-header">
-          <div class="step2-category-title-group">
-            <span class="step2-category-title">Ready to continue</span>
-            <span class="step2-category-badge">${passedList.length} check${passedList.length === 1 ? '' : 's'}</span>
-          </div>
-          <span style="font-size: 0.8rem; color: #059669;">No action needed</span>
-        </div>
-        <div class="step2-category-list">
-          ${passedList.map(f => renderFindingItem(f, "passed")).join("")}
-        </div>
-      </div>
-    `;
-
-    issuesCenter.innerHTML = categoriesHtml;
-
-    // Wire resolution action buttons
-    issuesCenter.querySelectorAll(".btn-resolve-exclude").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const col = btn.getAttribute("data-col");
-        const sessId = btn.getAttribute("data-session");
-        btn.disabled = true;
-        btn.textContent = "Excluding...";
-        try {
-          const res = await API.resolveExcludeColumn(sessId, col);
-          if (res.validation_report) {
-            renderValidationReport(res.validation_report, sessId);
-          }
-        } catch (err) {
-          alert(`Failed to exclude column: ${err.message}`);
-          btn.disabled = false;
-          btn.textContent = `Exclude column: ${col}`;
-        }
-      });
-    });
-
-    issuesCenter.querySelectorAll(".btn-resolve-sentinels").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const sessId = btn.getAttribute("data-session");
-        let tokens = [];
-        try { tokens = JSON.parse(btn.getAttribute("data-tokens") || "[]"); } catch (_) {}
-        btn.disabled = true;
-        btn.textContent = "Normalizing...";
-        try {
-          const r = await fetch("/api/validation/resolve/sentinels", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ session_id: sessId, tokens }),
-          });
-          const data = await r.json();
-          if (!r.ok) throw new Error(data.message || `HTTP ${r.status}`);
-          if (data.validation_report) {
-            if (data.schema_comparison && data.real_profile && data.synth_profile) {
-              State.uploadWorkspace.ingestResult = Object.assign({}, State.uploadWorkspace.ingestResult || {}, data);
-              renderInspectionResults(State.uploadWorkspace.ingestResult, data.real_profile, data.synth_profile);
-            } else {
-              renderValidationReport(data.validation_report, sessId);
-            }
-          }
-        } catch (err) {
-          alert(`Failed to normalize sentinels: ${err.message}`);
-          btn.disabled = false;
-          btn.textContent = `Normalize sentinels`;
-        }
-      });
-    });
-
-    issuesCenter.querySelectorAll(".btn-resolve-header-row").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const sessId = btn.getAttribute("data-session");
-        const role = btn.getAttribute("data-role") || "real";
-        btn.disabled = true;
-        btn.textContent = "Promoting row 1...";
-        try {
-          const r = await fetch("/api/validation/resolve/header-row", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ session_id: sessId, role, header_row: 1 }),
-          });
-          const data = await r.json();
-          if (!r.ok) throw new Error(data.message || `HTTP ${r.status}`);
-          if (data.validation_report) {
-            if (data.schema_comparison && data.real_profile && data.synth_profile) {
-              State.uploadWorkspace.ingestResult = Object.assign({}, State.uploadWorkspace.ingestResult || {}, data);
-              renderInspectionResults(State.uploadWorkspace.ingestResult, data.real_profile, data.synth_profile);
-            } else {
-              renderValidationReport(data.validation_report, sessId);
-            }
-          }
-        } catch (err) {
-          alert(`Failed to promote header row: ${err.message}`);
-          btn.disabled = false;
-          btn.textContent = `Use row 1 as header`;
-        }
-      });
-    });
-  }
-
-  // 5. Question 6: Pre-Proceed Checklist
-  const checklistReady = document.getElementById("valChecklistReady");
-  const checklistReview = document.getElementById("valChecklistReview");
-  const checklistFix = document.getElementById("valChecklistFix");
-  const iconMustFix = document.getElementById("iconMustFix");
-  const proceedBlockerCard = document.querySelector(".proceed-card-blocker");
-
-  if (checklistReady) {
-    checklistReady.innerHTML = `
-      <ul style="margin: 0; padding-left: 18px; font-size: 0.82rem; line-height: 1.45; color: #334155;">
-        <li>Both files parsed and validated successfully.</li>
-        <li>Shared feature schema inspected across both tables.</li>
-        <li>Sample size adequacy confirmed for statistical equivalence.</li>
-      </ul>
-    `;
-  }
-
-  if (checklistReview) {
-    if (warningsCount > 0) {
-      checklistReview.innerHTML = `
-        <div style="font-size: 0.82rem; line-height: 1.45; color: #92400e;">
-          <strong>${warningsCount} advisory item(s) to note:</strong>
-          <ul style="margin: 4px 0 0 0; padding-left: 18px;">
-            ${findings.filter(f => f.severity === "warning" || f.action_state === "Please review").map(f => `<li>${escapeHtml(f.plain_title || f.case_title)}</li>`).join("")}
-          </ul>
-        </div>
-      `;
-    } else {
-      checklistReview.innerHTML = `
-        <div style="font-size: 0.82rem; color: #059669;">
-          ✓ All advisory checks passed cleanly. Scientific comparability remains provisional (applies to declared domain context).
-        </div>
-      `;
     }
-  }
 
-  if (checklistFix) {
-    if (blockersCount > 0) {
-      checklistFix.innerHTML = `
-        <div style="font-size: 0.82rem; line-height: 1.45; color: #dc2626;">
-          <strong>${blockersCount} blocking issue(s) must be resolved:</strong>
-          <ul style="margin: 4px 0 0 0; padding-left: 18px;">
-            ${findings.filter(f => f.severity === "hard_blocker" || f.action_state === "Action required").map(f => `<li>${escapeHtml(f.plain_title || f.case_title)}</li>`).join("")}
-          </ul>
-        </div>
-      `;
-      if (iconMustFix) iconMustFix.textContent = "🛑";
-      if (proceedBlockerCard) proceedBlockerCard.classList.add("is-blocked");
-    } else {
-      checklistFix.innerHTML = `
-        <div style="font-size: 0.82rem; color: #059669;">
-          ✓ No blocking issues found. You can safely proceed to audit configuration.
-        </div>
-      `;
-      if (iconMustFix) iconMustFix.textContent = "✓";
-      if (proceedBlockerCard) proceedBlockerCard.classList.remove("is-blocked");
+    if (!html) {
+      html = `<div style="padding:12px 14px; font-size:0.84rem; color:#5d6e66; background:#f7f5ef; border-radius:10px;">No checks in this category.</div>`;
     }
+    issuesCenter.innerHTML = html;
+
+    issuesCenter.querySelectorAll(".btn-finding-detail").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const row = btn.closest(".s3-finding-row");
+        const fid = row?.getAttribute("data-finding-id");
+        const finding = fid ? rowMap.get(fid) : null;
+        if (finding) openVhFindingModal(finding, sessionId, btn);
+      });
+    });
   }
 
-  // 6. Overlap Diagnostic in details section
+  renderFilteredFindings(activeFilter);
+
+  // Wire filter pills once
+  document.querySelectorAll("#valFindingsFilterBar .s3-fpill").forEach((pill) => {
+    if (pill.dataset.hasFilterListener) return;
+    pill.dataset.hasFilterListener = "true";
+    pill.addEventListener("click", () => {
+      document.querySelectorAll("#valFindingsFilterBar .s3-fpill").forEach((p) => p.classList.remove("active"));
+      pill.classList.add("active");
+      const currReport = State.uploadWorkspace.currentValidationReport;
+      if (currReport) renderValidationReport(currReport, State.activeSessionId || sessionId);
+    });
+  });
+
+  // 4. Compact Overlap Diagnostic inside collapsed Diagnostics drawer
   const overlap = report.record_overlap;
   const lblOverlap = document.getElementById("lblOverlapMatches");
-  const detailsOverlap = document.getElementById("valOverlapDetails");
-  if (overlap && detailsOverlap) {
+  const diagOverlap = document.getElementById("diagOverlapSummary");
+  if (overlap) {
     const matchCount = overlap.match_count ?? overlap.exact_matches_count ?? 0;
     const realPct = overlap.real_pct ?? overlap.real_percentage ?? 0;
-    const synthPct = overlap.synth_pct ?? overlap.synthetic_percentage ?? 0;
-    const scopeCols = overlap.scope_columns || overlap.comparison_scope || [];
-
-    if (lblOverlap) {
-      lblOverlap.textContent = `${formatNum(matchCount)} Exact Matches (${realPct}% of reference)`;
-    }
-    const diagOverlap = document.getElementById("diagOverlapSummary");
-    if (diagOverlap) {
-      diagOverlap.textContent = `${formatNum(matchCount)} exact matches (${realPct}% of reference)`;
-    }
-    detailsOverlap.innerHTML = `
-      <div style="display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 6px;">
-        <span><strong>Exact Matches:</strong> ${formatNum(matchCount)} records</span>
-        <span><strong>Reference Fraction:</strong> ${realPct}%</span>
-        <span><strong>Synthetic Fraction:</strong> ${synthPct}%</span>
-      </div>
-      <div style="font-size: 0.78rem; color: var(--text-muted);">
-        <strong>Features Compared (${scopeCols.length}):</strong> ${scopeCols.map(c => escapeHtml(c)).join(", ")}
-      </div>
-    `;
+    if (diagOverlap) diagOverlap.textContent = `${formatNum(matchCount)} matches`;
+    if (lblOverlap) lblOverlap.textContent = `${realPct}% of reference`;
   }
 
-  // 7. Raw JSON in Advanced Details
-  const rawJsonEl = document.getElementById("rawValidationReportJson");
-  if (rawJsonEl) {
-    rawJsonEl.textContent = JSON.stringify(report, null, 2);
-  }
-
-  // 8. Navigation Actions
+  // 5. Navigation & Recheck Actions
   const btnBackToUpload = document.getElementById("btnValBackToUpload");
-  if (btnBackToUpload) {
-    btnBackToUpload.onclick = () => goToWorkflowScreen(2);
-  }
+  if (btnBackToUpload) btnBackToUpload.onclick = () => goToWorkflowScreen(2);
 
   const btnAuditBack = document.getElementById("btnAuditBackToValidation");
-  if (btnAuditBack) {
-    btnAuditBack.onclick = () => goToWorkflowScreen(3);
-  }
+  if (btnAuditBack) btnAuditBack.onclick = () => goToWorkflowScreen(3);
 
-  // 9. Revalidate Button
   const btnReval = document.getElementById("btnRevalidate");
   if (btnReval) {
     btnReval.onclick = async () => {
+      const origHtml = btnReval.innerHTML;
       btnReval.disabled = true;
-      btnReval.textContent = "Revalidating...";
+      btnReval.textContent = "Checking...";
       try {
         const res = await API.revalidateDatasets(sessionId);
-        if (res.validation_report) {
-          renderValidationReport(res.validation_report, sessionId);
-        }
+        if (res.validation_report) renderValidationReport(res.validation_report, sessionId);
       } catch (err) {
         alert(`Revalidation failed: ${err.message}`);
       } finally {
         btnReval.disabled = false;
-        btnReval.textContent = "🔄 Revalidate";
+        btnReval.innerHTML = origHtml;
       }
     };
   }
@@ -1918,9 +2215,9 @@ function renderDataPreviewTable(theadId, tbodyId, rows) {
   if (!thead || !tbody || !rows || rows.length === 0) return;
 
   const cols = Object.keys(rows[0]);
-  thead.innerHTML = `<tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr>`;
+  thead.innerHTML = `<tr>${cols.map((c) => `<th>${c}</th>`).join("")}</tr>`;
   tbody.innerHTML = rows.map((r) => `
-    <tr>${cols.map((c) => `<td>${r[c] !== null && r[c] !== undefined ? escapeHtml(String(r[c])) : "<em>null</em>"}</td>`).join("")}</tr>
+    <tr>${cols.map((c) => `<td>${r[c] !== null && r[c] !== undefined ? r[c] : "<em>null</em>"}</td>`).join("")}</tr>
   `).join("");
 }
 
@@ -1977,7 +2274,10 @@ async function triggerHfSearch() {
     : (State.workflow.domain || "General");
 
   spinner?.classList.remove("hidden");
-  if (errorEl) errorEl.textContent = "";
+  if (errorEl) {
+    errorEl.textContent = "";
+    errorEl.classList.add("hidden");
+  }
   grid.innerHTML = "";
 
   try {
@@ -1987,13 +2287,14 @@ async function triggerHfSearch() {
     if (candidates.length === 0) {
       grid.innerHTML = `
         <div style="grid-column: 1 / -1; padding: 24px; text-align: center; color: var(--text-muted); background: var(--surface-subtle); border-radius: var(--radius-md);">
-          No verified tabular datasets found on Hugging Face Hub for "${escapeHtml(query || domain)}". Try searching for specific domain keywords like "credit", "bank", or "patient".
+          No verified tabular datasets found on Hugging Face Hub for "${query || domain}". Try searching for specific domain keywords like "credit", "bank", or "patient".
         </div>
       `;
       return;
     }
 
     grid.innerHTML = candidates.map((item) => {
+      const repoId = item.repo_id || item.id || item.name || "Unknown repository";
       const formatsBadge = item.formats && item.formats.length > 0
         ? `<span class="hf-badge hf-badge-format">${escapeHtml(item.formats.join(", ").toUpperCase())}</span>`
         : `<span class="hf-badge">Tabular</span>`;
@@ -2005,11 +2306,11 @@ async function triggerHfSearch() {
       const descSnippet = escapeHtml(item.description || "Verified public repository from Hugging Face Hub dataset index.");
 
       return `
-        <div class="hf-candidate-card" data-repo-id="${escapeHtml(item.id)}">
+        <div class="hf-candidate-card" data-repo-id="${escapeHtml(repoId)}">
           <div>
             <div class="hf-candidate-header">
               <div>
-                <div class="hf-candidate-title">${escapeHtml(item.id)}</div>
+                <div class="hf-candidate-title">${escapeHtml(repoId)}</div>
                 <div class="hf-candidate-author">Author / Org: ${escapeHtml(item.author || "Community")}</div>
               </div>
             </div>
@@ -2017,12 +2318,12 @@ async function triggerHfSearch() {
             <div class="hf-candidate-badges">
               ${licenseBadge}
               ${formatsBadge}
-              <span class="hf-badge">📥 ${item.downloads ? Number(item.downloads).toLocaleString() : 0}</span>
-              <span class="hf-badge">❤️ ${Number(item.likes || 0)}</span>
+              <span class="hf-badge">${item.downloads ? Number(item.downloads).toLocaleString() : 0} downloads</span>
+              <span class="hf-badge">${item.likes || 0} likes</span>
             </div>
           </div>
-          <button class="btn btn-outline btn-sm btn-inspect-hf" data-repo-id="${escapeHtml(item.id)}" style="width: 100%; justify-content: center; margin-top: 10px;">
-            <span>🔍</span> <span>Inspect Repository Files</span>
+          <button class="wf-btn-ghost btn-inspect-hf" data-repo-id="${escapeHtml(repoId)}" type="button" style="width: 100%; justify-content: center; margin-top: 12px; padding: 7px 14px; font-size: 0.8rem; color: #0c3523; border-color: #c6dccb; background: #f4f9f5;">
+            <span>Inspect Repository Files</span>
           </button>
         </div>
       `;
@@ -2036,7 +2337,10 @@ async function triggerHfSearch() {
       });
     });
   } catch (err) {
-    if (errorEl) errorEl.textContent = `Hugging Face search failed: ${err.message}`;
+    if (errorEl) {
+      errorEl.textContent = `Hugging Face search failed: ${err.message}`;
+      errorEl.classList.remove("hidden");
+    }
   } finally {
     spinner?.classList.add("hidden");
   }
@@ -2062,7 +2366,7 @@ async function inspectHfRepo(repoId) {
   try {
     const res = await API.inspectPublicDataset(repoId);
     const insp = res.inspection || {};
-    const files = insp.candidate_files || insp.tabular_files || [];
+    const files = insp.candidate_files || [];
 
     if (files.length === 0) {
       if (statusEl) statusEl.textContent = "No tabular data files found in this repository.";
@@ -2078,15 +2382,14 @@ async function inspectHfRepo(repoId) {
       filesList.innerHTML = files.map((f) => {
         const sizeMb = f.size_bytes ? (f.size_bytes / (1024 * 1024)).toFixed(2) : "Unknown";
         const isSupported = [".csv", ".xlsx", ".xls"].some((ext) => f.path.toLowerCase().endsWith(ext));
-        const maxPerFileMb = Number(State.maxUploadMb || 15);
-        const isOverLimit = f.size_bytes && f.size_bytes > maxPerFileMb * 1024 * 1024;
+        const isOverLimit = f.size_bytes && f.size_bytes > 25 * 1024 * 1024;
 
         let actionButton = "";
         if (isOverLimit) {
-          actionButton = `<span style="font-size: 0.75rem; color: #dc2626; font-weight: 600;">Exceeds ${maxPerFileMb} MB limit</span>`;
+          actionButton = `<span style="font-size: 0.75rem; color: #dc2626; font-weight: 600;">Exceeds 25 MB limit</span>`;
         } else if (isSupported) {
           actionButton = `
-            <button class="btn btn-primary btn-sm btn-retrieve-hf" data-repo-id="${escapeHtml(repoId)}" data-file-path="${escapeHtml(f.path)}" style="font-size: 0.78rem; padding: 4px 12px;">
+            <button class="btn btn-primary btn-sm btn-retrieve-hf" data-repo-id="${repoId}" data-file-path="${f.path}" style="font-size: 0.78rem; padding: 4px 12px;">
               Select & Retrieve
             </button>
           `;
@@ -2097,8 +2400,8 @@ async function inspectHfRepo(repoId) {
         return `
           <div style="display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; background: #ffffff; border: 1px solid var(--border-light); border-radius: var(--radius-sm);">
             <div>
-              <div style="font-weight: 600; font-size: 0.84rem; color: var(--text-main); font-family: var(--font-mono);">${escapeHtml(f.path)}</div>
-              <div style="font-size: 0.75rem; color: var(--text-subtle);">Size: ${sizeMb} MB | Extension: ${escapeHtml(f.extension)}</div>
+              <div style="font-weight: 600; font-size: 0.84rem; color: var(--text-main); font-family: var(--font-mono);">${f.path}</div>
+              <div style="font-size: 0.75rem; color: var(--text-subtle);">Size: ${sizeMb} MB | Extension: ${f.extension}</div>
             </div>
             <div>${actionButton}</div>
           </div>
@@ -2127,7 +2430,7 @@ async function retrieveHfDataset(repoId, filePath) {
   const subtextEl = document.getElementById("hfSelectedSubtext");
   const inspectBox = document.getElementById("hfInspectContainer");
 
-  if (statusEl) statusEl.innerHTML = `<span class="spinner"></span> Safely downloading ${escapeHtml(filePath)} from Hugging Face Hub (streaming with size guard)...`;
+  if (statusEl) statusEl.innerHTML = `<span class="spinner"></span> Safely downloading ${filePath} from Hugging Face Hub (streaming with 25 MB guard)...`;
 
   try {
     const res = await API.retrievePublicDataset(repoId, filePath);
@@ -2139,43 +2442,318 @@ async function retrieveHfDataset(repoId, filePath) {
     State.uploadWorkspace.hfFilePath = filePath;
     State.uploadWorkspace.realFile = null;
 
+    const sizeKb = res.size_bytes ? `${(res.size_bytes / 1024).toFixed(1)} KB` : "Size unknown";
     if (banner) {
-      if (titleEl) titleEl.textContent = `Reference Dataset: ${res.filename} (${(res.size_bytes / 1024).toFixed(1)} KB)`;
+      if (titleEl) titleEl.textContent = `Reference Dataset: ${res.filename} (${sizeKb})`;
       if (subtextEl) subtextEl.textContent = `Retrieved from Hugging Face repository: ${repoId}/${filePath}`;
       banner.classList.remove("hidden");
     }
 
+    // Reflect retrieved public reference directly in the Step 2 Real-world Reference card
+    const hfCardBox = document.getElementById("hfCardLoadedBox");
+    const hfCardName = document.getElementById("hfCardLoadedName");
+    const hfCardMeta = document.getElementById("hfCardLoadedMeta");
+    if (hfCardBox) {
+      if (hfCardName) hfCardName.textContent = res.filename || filePath;
+      if (hfCardMeta) hfCardMeta.textContent = `${repoId} • ${sizeKb}`;
+      hfCardBox.classList.remove("hidden");
+    }
+    document.getElementById("fileRealBox")?.classList.add("hidden");
+    document.getElementById("dropzoneReal")?.classList.add("hidden");
+    setInlineUploadError("realUploadError", "");
+    setInlineUploadError("inspectError", "");
+    updateStep2Readiness();
+
     inspectBox?.classList.add("hidden");
     document.getElementById("hfCandidatesContainer")?.classList.add("hidden");
+    closeHfDiscoveryModal();
   } catch (err) {
     if (statusEl) statusEl.textContent = `Download failed: ${err.message}`;
   }
 }
 
 // -----------------------------------------------------------------------------
-// Screen 4 & Screen 5: Audit Execution & Results View
+// Step 4 & Step 5: Integrated Run Analysis, Live Visualization & Results
 // -----------------------------------------------------------------------------
+function syncRunAnalysisContext() {
+  const ingestRes = State.uploadWorkspace.ingestResult;
+  const realName = ingestRes?.real_meta?.filename || State.uploadWorkspace.realFile?.name || State.uploadWorkspace.cachedReferenceFilename || "Reference dataset";
+  const synthName = ingestRes?.synth_meta?.filename || State.uploadWorkspace.synthFile?.name || "Synthetic dataset";
+  const realRows = ingestRes?.real_profile?.row_count ?? ingestRes?.validation_report?.real_profile_summary?.row_count ?? null;
+  const realCols = ingestRes?.real_profile?.column_count ?? ingestRes?.validation_report?.real_profile_summary?.column_count ?? null;
+  const synthRows = ingestRes?.synth_profile?.row_count ?? ingestRes?.validation_report?.synth_profile_summary?.row_count ?? null;
+  const synthCols = ingestRes?.synth_profile?.column_count ?? ingestRes?.validation_report?.synth_profile_summary?.column_count ?? null;
+
+  const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+  setTxt("s4PreRealName", realName);
+  setTxt("s4PreSynthName", synthName);
+  setTxt("s4PreRealMeta", realRows !== null ? `${formatNum(realRows)} rows • ${formatNum(realCols || 0)} columns` : "—");
+  setTxt("s4PreSynthMeta", synthRows !== null ? `${formatNum(synthRows)} rows • ${formatNum(synthCols || 0)} columns` : "—");
+  setTxt("s4LiveRealCounts", realRows !== null ? `${formatNum(realRows)} rows • ${formatNum(realCols || 0)} cols` : "—");
+  setTxt("s4LiveSynthCounts", synthRows !== null ? `${formatNum(synthRows)} rows • ${formatNum(synthCols || 0)} cols` : "—");
+
+  const activeDom = (State.workflow.domain === "Other / Custom" && State.workflow.customDomain)
+    ? State.workflow.customDomain
+    : (State.workflow.domain || "General");
+  setTxt("s4MetaDomain", `Domain: ${activeDom}`);
+
+  const comp = ingestRes?.schema_comparison || [];
+  const alignedCount = comp.filter((c) => (c.norm_status || c.status || "").toLowerCase() === "match").length;
+  setTxt("s4MetaAligned", comp.length > 0 ? `Aligned cols: ${alignedCount}` : "Aligned cols: —");
+
+  const minSupp = parseInt(document.getElementById("cfgMinSupport")?.value || "10", 10);
+  const minSplit = Math.max(100, 2 * Math.max(minSupp, 20));
+  if (realRows !== null) {
+    setTxt("s4MetaSplit", realRows >= minSplit ? "Eval mode: 50/50 split" : "Eval mode: In-sample (exploratory)");
+  }
+
+  // If not currently running or showing completed/failed state, ensure pre-run config is visible
+  if (!State.isAuditRunning && !State.lastAuditOutcome) {
+    resetStep4ToReady();
+  }
+}
+
+function resetStep4ToReady() {
+  const preView = document.getElementById("s4PreRunView");
+  const liveStage = document.getElementById("auditProgressBox");
+  const pill = document.getElementById("s4StatePill");
+  const pillTxt = document.getElementById("s4StatePillText");
+  const sub = document.getElementById("s4PageSubtitle");
+  const runErr = document.getElementById("runError");
+
+  preView?.classList.remove("hidden");
+  liveStage?.classList.add("hidden");
+  liveStage?.classList.remove("is-running", "is-completed", "is-failed");
+  document.getElementById("s4SuccessBanner")?.classList.add("hidden");
+  document.getElementById("s4FailureBanner")?.classList.add("hidden");
+
+  if (pill) pill.className = "s4-state-pill";
+  if (pillTxt) pillTxt.textContent = "Ready to run";
+  if (sub) sub.textContent = "Avishkar executes one comprehensive authenticity audit across all applicable modules.";
+  if (runErr) runErr.textContent = "";
+}
+
+function setMetricTile(tileId, valueId, valueText, subId = null, subText = null) {
+  const tile = document.getElementById(tileId);
+  const valEl = document.getElementById(valueId);
+  if (valEl) valEl.textContent = valueText;
+  if (tile) tile.classList.toggle("has-value", valueText !== "—" && valueText !== "");
+  if (subId && subText !== null) {
+    const sEl = document.getElementById(subId);
+    if (sEl) sEl.textContent = subText;
+  }
+}
+
+function renderLiveAuditProgress(progress, fallbackElapsedSec = null, lifecycle = "RUNNING") {
+  if (!progress || typeof progress !== "object") return;
+
+  const liveStage = document.getElementById("auditProgressBox");
+  const fill = document.getElementById("auditProgressFill");
+  const pctBadge = document.getElementById("s4PctBadge");
+  const stageEl = document.getElementById("auditStepStatus");
+  const elapsedEl = document.getElementById("auditElapsedCounter");
+  const pill = document.getElementById("s4StatePill");
+  const pillTxt = document.getElementById("s4StatePillText");
+
+  const normLifecycle = String(lifecycle || "RUNNING").toUpperCase();
+  if (liveStage) {
+    liveStage.classList.remove("hidden", "is-running", "is-completed", "is-failed");
+    if (normLifecycle === "COMPLETED") liveStage.classList.add("is-completed");
+    else if (normLifecycle === "FAILED") liveStage.classList.add("is-failed");
+    else liveStage.classList.add("is-running");
+  }
+
+  if (pill && pillTxt) {
+    if (normLifecycle === "COMPLETED") {
+      pill.className = "s4-state-pill completed";
+      pillTxt.textContent = "Completed";
+    } else if (normLifecycle === "FAILED") {
+      pill.className = "s4-state-pill failed";
+      pillTxt.textContent = "Failed";
+    } else {
+      pill.className = "s4-state-pill running";
+      pillTxt.textContent = "Analyzing";
+    }
+  }
+
+  const pct = typeof progress.pct === "number" && Number.isFinite(progress.pct)
+    ? Math.max(0, Math.min(100, Math.round(progress.pct)))
+    : null;
+  if (fill && pct !== null) fill.style.width = `${pct}%`;
+  if (pctBadge) {
+    if (normLifecycle === "FAILED") {
+      pctBadge.textContent = "Stopped";
+      pctBadge.style.background = "#fdf0ee";
+      pctBadge.style.color = "#92201b";
+      pctBadge.style.borderColor = "#efc1bb";
+    } else {
+      pctBadge.textContent = pct !== null ? `${pct}%` : "—";
+      pctBadge.style.background = "";
+      pctBadge.style.color = "";
+      pctBadge.style.borderColor = "";
+    }
+  }
+  if (stageEl && progress.stage) stageEl.textContent = progress.stage;
+
+  const elapsedVal = typeof progress.elapsed_seconds === "number"
+    ? progress.elapsed_seconds
+    : fallbackElapsedSec;
+  if (elapsedEl && typeof elapsedVal === "number" && Number.isFinite(elapsedVal)) {
+    elapsedEl.textContent = `${elapsedVal.toFixed(1)}s elapsed`;
+  }
+
+  // Strictly real backend metrics (display "—" until backend reports them)
+  const m = progress.metrics || {};
+  if (m.real_rows !== null && m.real_rows !== undefined) {
+    const rEl = document.getElementById("s4LiveRealCounts");
+    if (rEl) rEl.textContent = `${formatNum(m.real_rows)} rows • ${formatNum(m.aligned_columns ?? 0)} aligned cols`;
+  }
+  if (m.synth_rows !== null && m.synth_rows !== undefined) {
+    const sEl = document.getElementById("s4LiveSynthCounts");
+    if (sEl) sEl.textContent = `${formatNum(m.synth_rows)} rows • ${formatNum(m.aligned_columns ?? 0)} aligned cols`;
+  }
+
+  const realRole = document.getElementById("s4LiveRealRole");
+  const synthRole = document.getElementById("s4LiveSynthRole");
+  if (realRole) {
+    if (normLifecycle === "FAILED") {
+      realRole.textContent = "Stopped on error";
+    } else if (m.evaluation_mode === "split_discovery_confirmation") {
+      realRole.textContent = `Split: ${formatNum(m.discovery_rows)} discovery / ${formatNum(m.confirmation_rows)} confirm`;
+    } else if (m.evaluation_mode === "exploratory_in_sample") {
+      realRole.textContent = "In-sample exploratory reference";
+    } else if (normLifecycle === "RUNNING") {
+      realRole.textContent = "Examining reference dataset";
+    } else if (normLifecycle === "COMPLETED") {
+      realRole.textContent = "Evaluation complete";
+    }
+  }
+  if (synthRole) {
+    if (normLifecycle === "COMPLETED") synthRole.textContent = "Evaluation complete";
+    else if (normLifecycle === "FAILED") synthRole.textContent = "Stopped on error";
+    else if (m.aligned_columns !== null && m.aligned_columns !== undefined) synthRole.textContent = `Comparing ${formatNum(m.aligned_columns)} shared features`;
+    else synthRole.textContent = "Preparing comparison";
+  }
+
+  setMetricTile(
+    "s4TileAligned",
+    "s4MetricAligned",
+    m.aligned_columns !== null && m.aligned_columns !== undefined ? formatNum(m.aligned_columns) : "—"
+  );
+  setMetricTile(
+    "s4TileNumeric",
+    "s4MetricNumeric",
+    m.numerical_columns !== null && m.numerical_columns !== undefined ? formatNum(m.numerical_columns) : "—"
+  );
+  setMetricTile(
+    "s4TileCandidates",
+    "s4MetricCandidates",
+    m.candidates_mined !== null && m.candidates_mined !== undefined ? formatNum(m.candidates_mined) : "—"
+  );
+
+  if (m.evaluation_mode === "split_discovery_confirmation") {
+    setMetricTile("s4TileSplit", "s4MetricSplit", "50 / 50", "s4MetricSplitSub", `${formatNum(m.discovery_rows)} / ${formatNum(m.confirmation_rows)} rows`);
+  } else if (m.evaluation_mode === "exploratory_in_sample") {
+    setMetricTile("s4TileSplit", "s4MetricSplit", "In-sample", "s4MetricSplitSub", "Exploratory (< split min)");
+  } else {
+    setMetricTile("s4TileSplit", "s4MetricSplit", "—", "s4MetricSplitSub", "Pending split check");
+  }
+
+  // Update 4-Module Execution Timeline strictly from backend progress.modules
+  const modStates = progress.modules || {};
+  const STATUS_LABEL_MAP = {
+    waiting: "Waiting",
+    running: "Running",
+    completed: "Completed",
+    skipped: "Skipped",
+    ineligible: "Ineligible",
+    failed: "Failed"
+  };
+  const orderNums = {
+    statistical_similarity: "1",
+    missing_patterns: "2",
+    predictive_performance: "3",
+    authenticity_gaps: "4"
+  };
+  document.querySelectorAll("#s4ModuleTimeline .s4-mod-row").forEach((row) => {
+    const key = row.getAttribute("data-mod");
+    const st = String(modStates[key] || "waiting").toLowerCase();
+    row.className = `s4-mod-row ${st}`;
+    const ind = row.querySelector(".s4-mod-indicator");
+    if (ind) {
+      if (st === "completed") ind.textContent = "✓";
+      else if (st === "failed") ind.textContent = "!";
+      else if (st === "skipped" || st === "ineligible") ind.textContent = "–";
+      else ind.textContent = orderNums[key] || "•";
+    }
+    const statusPill = row.querySelector(".s4-mod-status-pill");
+    if (statusPill) {
+      let label = STATUS_LABEL_MAP[st] || st;
+      if (key === "predictive_performance" && st === "skipped") label = "Skipped (no target)";
+      statusPill.textContent = label;
+    }
+  });
+
+  // Update Activity Feed strictly from backend progress.events
+  const events = Array.isArray(progress.events) ? progress.events : [];
+  const feedList = document.getElementById("s4ActivityFeed");
+  const feedCount = document.getElementById("s4FeedCount");
+  if (feedCount) feedCount.textContent = `${events.length} event${events.length === 1 ? "" : "s"}`;
+  if (feedList && events.length > 0) {
+    feedList.innerHTML = events.map((ev) => {
+      const tone = ev.tone === "ok" ? "ok" : (ev.tone === "warn" ? "warn" : (ev.tone === "error" ? "error" : ""));
+      const tStr = typeof ev.t === "number" ? `${ev.t.toFixed(1)}s` : "—";
+      return `<li class="s4-feed-item ${tone}"><span class="s4-feed-time">${escapeHtml(tStr)}</span><span class="s4-feed-dot"></span><span>${escapeHtml(ev.label || "")}</span></li>`;
+    }).join("");
+    feedList.scrollTop = feedList.scrollHeight;
+  }
+
+}
+
 function initAuditExecution() {
   const btnRun = document.getElementById("btnRunAudit");
+  const btnViewResults = document.getElementById("btnViewAuditResults");
+  const btnS4Mod1 = document.getElementById("btnS4OpenModule1");
+  const btnS4Retry = document.getElementById("btnS4RetryAudit");
+  const btnS4BackFail = document.getElementById("btnS4BackFromFailure");
+  const btnS4BackValFail = document.getElementById("btnS4BackToValFromFailure");
   const btnGoMod1 = document.getElementById("btnGoModule1");
   const btnGoMod2 = document.getElementById("btnGoModule2");
   const btnGoMod3 = document.getElementById("btnGoModule3");
+  const btnGoMod4 = document.getElementById("btnGoModule4");
+  const btnGoMod5 = document.getElementById("btnGoModule5");
   const btnJumpHistory = document.getElementById("btnJumpHistory");
   const btnStartAnother = document.getElementById("btnStartAnotherAudit");
 
-  if (btnRun) {
-    btnRun.addEventListener("click", handleRunAudit);
+  if (btnRun) btnRun.addEventListener("click", handleRunAudit);
+  if (btnS4Retry) btnS4Retry.addEventListener("click", handleRunAudit);
+
+  if (btnS4BackFail) {
+    btnS4BackFail.addEventListener("click", () => {
+      State.lastAuditOutcome = null;
+      resetStep4ToReady();
+    });
+  }
+  if (btnS4BackValFail) {
+    btnS4BackValFail.addEventListener("click", () => {
+      State.lastAuditOutcome = null;
+      resetStep4ToReady();
+      goToWorkflowScreen(3);
+    });
   }
 
-  if (btnGoMod1) {
-    btnGoMod1.addEventListener("click", () => switchTab("global-fidelity"));
+  if (btnViewResults) {
+    btnViewResults.addEventListener("click", () => goToWorkflowScreen(5));
   }
-  if (btnGoMod2) {
-    btnGoMod2.addEventListener("click", () => switchTab("local-coverage"));
+  if (btnS4Mod1) {
+    btnS4Mod1.addEventListener("click", () => switchTab("global-fidelity"));
   }
-  if (btnGoMod3) {
-    btnGoMod3.addEventListener("click", () => switchTab("authenticity-gap"));
-  }
+
+  if (btnGoMod1) btnGoMod1.addEventListener("click", () => switchTab("global-fidelity"));
+  if (btnGoMod2) btnGoMod2.addEventListener("click", () => switchTab("local-coverage"));
+  if (btnGoMod3) btnGoMod3.addEventListener("click", () => switchTab("authenticity-gap"));
+  if (btnGoMod4) btnGoMod4.addEventListener("click", () => switchTab("downstream-utility"));
+  if (btnGoMod5) btnGoMod5.addEventListener("click", () => switchTab("robustness"));
 
   if (btnJumpHistory) {
     btnJumpHistory.addEventListener("click", () => {
@@ -2186,70 +2764,28 @@ function initAuditExecution() {
     });
   }
 
-
-
   if (btnStartAnother) {
     btnStartAnother.addEventListener("click", () => {
       resetNewAuditWorkspace();
       goToWorkflowScreen(1);
     });
   }
-}
 
-async function populatePositiveLabelSelect(sessionId, column, wrapEl, selectEl, preferredLabel = null, hintEl = null) {
-  if (!wrapEl || !selectEl) return;
-  selectEl.innerHTML = `<option value="">-- Select positive class --</option>`;
-  wrapEl.dataset.needsExplicit = "false";
-  if (!sessionId || !column) {
-    wrapEl.style.display = "none";
-    return;
-  }
-  const reqKey = `${sessionId}::${column}`;
-  wrapEl.dataset.reqKey = reqKey;
-  try {
-    const resp = await fetch(`/api/downstream-utility/target-info?session_id=${encodeURIComponent(sessionId)}&column=${encodeURIComponent(column)}`);
-    if (!resp.ok) {
-      wrapEl.style.display = "none";
-      return;
-    }
-    const info = await resp.json();
-    if (wrapEl.dataset.reqKey !== reqKey) return;
-    const classes = Array.isArray(info.classes) ? info.classes : [];
-    if (!info.is_binary || classes.length < 2) {
-      wrapEl.style.display = "none";
-      if (hintEl && info.reason) hintEl.textContent = info.reason;
-      return;
-    }
-    const chosen = (preferredLabel !== null && preferredLabel !== undefined && preferredLabel !== "" && classes.includes(String(preferredLabel)))
-      ? String(preferredLabel)
-      : (info.default_positive_label !== null && info.default_positive_label !== undefined ? String(info.default_positive_label) : "");
-    classes.forEach((cls) => {
-      const opt = document.createElement("option");
-      opt.value = cls;
-      opt.textContent = cls;
-      if (chosen !== "" && cls === chosen) opt.selected = true;
-      selectEl.appendChild(opt);
-    });
-    wrapEl.dataset.needsExplicit = (info.needs_explicit_positive_label && !chosen) ? "true" : "false";
-    wrapEl.style.display = (wrapEl.id === "mod4PositiveLabelWrap") ? "inline-flex" : "block";
-    if (hintEl) {
-      hintEl.textContent = info.needs_explicit_positive_label
-        ? `Ambiguous binary labels (${classes.join(", ")}). Please explicitly choose the positive class.`
-        : `Default positive class '${info.default_positive_label}' selected (you can change it if needed).`;
-    }
-  } catch (_) {
-    wrapEl.style.display = "none";
-  }
+  window.syncRunAnalysisContext = syncRunAnalysisContext;
+  window.renderLiveAuditProgress = renderLiveAuditProgress;
 }
 
 async function handleRunAudit() {
   if (State.isAuditRunning) return;
   State.isAuditRunning = true;
+  State.lastAuditOutcome = null;
 
   const runError = document.getElementById("runError");
+  const preView = document.getElementById("s4PreRunView");
   const progressBox = document.getElementById("auditProgressBox");
-  const progressFill = document.getElementById("auditProgressFill");
-  const stepStatus = document.getElementById("auditStepStatus");
+  const successBanner = document.getElementById("s4SuccessBanner");
+  const failureBanner = document.getElementById("s4FailureBanner");
+  const subEl = document.getElementById("s4PageSubtitle");
   const btnRun = document.getElementById("btnRunAudit");
   const btnValProceed = document.getElementById("btnValProceedToAudit");
 
@@ -2257,15 +2793,14 @@ async function handleRunAudit() {
 
   const ingestRes = State.uploadWorkspace.ingestResult;
   if (!ingestRes) {
-    if (runError) runError.textContent = "Please inspect and validate datasets first.";
+    if (runError) runError.textContent = "Please upload and validate datasets first.";
     State.isAuditRunning = false;
     return;
   }
 
-  // Enforce Step 2 Policy: Mandatory hard blockers cannot be bypassed
   if (State.uploadWorkspace.currentValidationReport && State.uploadWorkspace.currentValidationReport.validation_status === "blocked") {
     if (runError) {
-      runError.textContent = "Audit blocked: Mandatory hard blockers exist in dataset validation. Please resolve blockers in the Issues Center above or replace the incompatible dataset.";
+      runError.textContent = "Audit blocked: Resolve mandatory validation issues on Step 3 before running analysis.";
     }
     State.isAuditRunning = false;
     return;
@@ -2280,61 +2815,50 @@ async function handleRunAudit() {
     }
   });
 
-  const maxDim = parseInt(document.getElementById("cfgMaxDimension")?.value || "2");
-  const minSupp = parseInt(document.getElementById("cfgMinSupport")?.value || "10");
+  const maxDim = parseInt(document.getElementById("cfgMaxDimension")?.value || "2", 10);
+  const minSupp = parseInt(document.getElementById("cfgMinSupport")?.value || "10", 10);
   const delta = parseFloat(document.getElementById("cfgDelta")?.value || "0.015");
   const targetCol = document.getElementById("cfgTargetColumn")?.value || null;
-  const posLabelEl = document.getElementById("cfgPositiveLabel");
-  const posLabelWrapEl = document.getElementById("cfgPositiveLabelWrap");
-  const positiveLabel = (targetCol && posLabelEl && posLabelEl.value !== "") ? posLabelEl.value : null;
-  if (targetCol && posLabelWrapEl && posLabelWrapEl.dataset.needsExplicit === "true" && !positiveLabel) {
-    alert(`Please select a positive class for binary target '${targetCol}' before running the audit.`);
-    return;
-  }
 
-  if (btnRun) {
-    btnRun.disabled = true;
-    btnRun.innerHTML = `<span class="spinner"></span> <span>Running Audit...</span>`;
-  }
-  if (btnValProceed) {
-    btnValProceed.disabled = true;
-    btnValProceed.innerHTML = `<span class="spinner"></span> <span>Running Analysis...</span>`;
-  }
+  if (btnRun) btnRun.disabled = true;
+  if (btnValProceed) btnValProceed.disabled = true;
+
   goToWorkflowScreen(4);
+  syncRunAnalysisContext();
+  preView?.classList.add("hidden");
+  successBanner?.classList.add("hidden");
+  failureBanner?.classList.add("hidden");
   progressBox?.classList.remove("hidden");
+  if (subEl) subEl.textContent = "Evaluating your datasets across all applicable audit modules.";
 
   const auditStartTime = Date.now();
-  let currentProgressPct = 12;
-  if (progressFill) progressFill.style.width = "12%";
-  if (stepStatus) stepStatus.innerHTML = `<span class="spinner"></span> <span>Harmonizing datasets & validating compatibility... (0s elapsed)</span>`;
+  renderLiveAuditProgress({
+    stage: "Initiating comprehensive audit...",
+    pct: 0,
+    modules: {
+      statistical_similarity: "waiting",
+      missing_patterns: "waiting",
+      predictive_performance: targetCol ? "waiting" : "skipped",
+      authenticity_gaps: "waiting"
+    },
+    metrics: {},
+    events: []
+  }, 0, "RUNNING");
 
   const progressInterval = setInterval(async () => {
     const elapsedSec = (Date.now() - auditStartTime) / 1000;
+    const elapsedEl = document.getElementById("auditElapsedCounter");
+    if (elapsedEl) elapsedEl.textContent = `${elapsedSec.toFixed(1)}s elapsed`;
+
     try {
       const statusRes = await API.getAuditStatus(ingestRes.session_id);
-      if (statusRes && statusRes.progress) {
-        const p = statusRes.progress;
-        if (p.pct > currentProgressPct) {
-          currentProgressPct = p.pct;
-        }
-        if (progressFill) progressFill.style.width = `${Math.min(98, Math.round(currentProgressPct))}%`;
-        if (stepStatus) {
-          const stageText = p.stage || "Executing audit pipeline...";
-          stepStatus.innerHTML = `<span class="spinner"></span> <span>${escapeHtml(stageText)} (${Math.round(elapsedSec)}s elapsed)</span>`;
-        }
-        return;
+      if (statusRes && statusRes.progress && State.isAuditRunning) {
+        renderLiveAuditProgress(statusRes.progress, elapsedSec, statusRes.lifecycle_state || "RUNNING");
       }
-    } catch (_) {}
-
-    // Fallback smooth incremental progress
-    if (currentProgressPct < 90) {
-      currentProgressPct += 0.8;
-      if (progressFill) progressFill.style.width = `${Math.round(currentProgressPct)}%`;
-      if (stepStatus) {
-        stepStatus.innerHTML = `<span class="spinner"></span> <span>Evaluating audit pipeline... (${Math.round(elapsedSec)}s elapsed)</span>`;
-      }
+    } catch (_) {
+      // Do not fabricate progress percentages when status polling fails
     }
-  }, 500);
+  }, 300);
 
   try {
     const auditRes = await API.runAudit({
@@ -2343,35 +2867,44 @@ async function handleRunAudit() {
       max_dimension: maxDim,
       min_support: minSupp,
       equivalence_delta: delta,
-      target_column: targetCol,
-      positive_label: positiveLabel
+      target_column: targetCol
     });
 
     clearInterval(progressInterval);
+    const totalElapsed = (Date.now() - auditStartTime) / 1000;
 
-    if (progressFill) progressFill.style.width = "100%";
-    if (stepStatus) stepStatus.innerHTML = `<span>✓</span> <span>Audit completed! Persisted to disk.</span>`;
+    // Render complete real final backend telemetry (even when audit finished faster than one poll)
+    let finalProgress = auditRes.progress || null;
+    if (!finalProgress) {
+      try {
+        const statusFinal = await API.getAuditStatus(ingestRes.session_id);
+        finalProgress = statusFinal?.progress || null;
+      } catch (_) {}
+    }
+    if (finalProgress) {
+      renderLiveAuditProgress(finalProgress, totalElapsed, "COMPLETED");
+    }
 
+    State.lastAuditOutcome = "completed";
     State.activeSessionId = ingestRes.session_id;
     updateActiveSessionChip(ingestRes.session_id);
     await refreshProvenance();
 
-    // Populate Screen 5 KPIs
+    // Populate Step 5 Results KPIs strictly from real backend response
     const kpis = auditRes.kpis || {};
-    document.getElementById("kpiDoneTotal").textContent = (kpis.total_candidates || 0).toLocaleString();
-    document.getElementById("kpiDoneMissing").textContent = (kpis.missing_count || 0).toLocaleString();
-    document.getElementById("kpiDoneUnder").textContent = (kpis.underrepresented_count || 0).toLocaleString();
-    document.getElementById("kpiDoneEquiv").textContent = (kpis.equivalence_count || 0).toLocaleString();
+    const setKpi = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v !== null && v !== undefined ? Number(v).toLocaleString() : "—"; };
+    setKpi("kpiDoneTotal", kpis.total_candidates);
+    setKpi("kpiDoneMissing", kpis.missing_count);
+    setKpi("kpiDoneUnder", kpis.underrepresented_count);
+    setKpi("kpiDoneEquiv", kpis.equivalence_count);
 
-    // Populate 4 Analytical Modules summaries in Screen 5
     const resFid = document.getElementById("resModuleFidelity");
     const resCov = document.getElementById("resModuleCoverage");
     const resGaps = document.getElementById("resModuleGaps");
 
-    if (resFid) resFid.innerHTML = `✓ Evaluated across all numerical & categorical features. Wasserstein distances & TVD metrics calculated.`;
-    if (resCov) resCov.innerHTML = `✓ Mined ${(kpis.total_candidates || 0).toLocaleString()} candidate subgroup slices with support $N \\ge ${minSupp}$. Zero composite score preserved.`;
-    if (resGaps) resGaps.innerHTML = `✓ Identified <strong>${kpis.missing_count || 0}</strong> missing, <strong>${kpis.underrepresented_count || 0}</strong> underrepresented, and <strong>${kpis.equivalence_count || 0}</strong> equivalent subgroups (FDR $q=0.05$).`;
-
+    if (resFid) resFid.innerHTML = "Evaluated across aligned numerical &amp; categorical features (Wasserstein, TVD, correlations).";
+    if (resCov) resCov.innerHTML = `Mined <strong>${kpis.total_candidates !== undefined ? Number(kpis.total_candidates).toLocaleString() : "—"}</strong> candidate subgroup slices (minimum support ${minSupp}).`;
+    if (resGaps) resGaps.innerHTML = `Found <strong>${kpis.missing_count ?? 0}</strong> missing, <strong>${kpis.underrepresented_count ?? 0}</strong> underrepresented, and <strong>${kpis.equivalence_count ?? 0}</strong> equivalent subgroups (FDR q=0.05).`;
 
     const dlBtn = document.getElementById("btnDownloadAuditReport");
     if (dlBtn) {
@@ -2379,28 +2912,63 @@ async function handleRunAudit() {
       dlBtn.setAttribute("download", `${ingestRes.session_id}_report.json`);
     }
 
-    // Refresh available sessions so all module dropdowns contain the new session
     const sessionsData = await API.getSessions();
     State.sessions = sessionsData.sessions || [];
-
-    // Switch active audit session & transition directly into Module 1
     await switchActiveAuditSession(ingestRes.session_id);
-    switchTab("global-fidelity");
+
+    // Unlock Step 5 in stepper without auto-leaving completion state
+    State.workflow.maxUnlockedScreen = Math.max(State.workflow.maxUnlockedScreen || 4, 5);
+
+    const modStates = finalProgress?.modules || {};
+    const doneMods = Object.values(modStates).filter((s) => s === "completed").length;
+    const skipMods = Object.values(modStates).filter((s) => s === "skipped" || s === "ineligible").length;
+    const successSub = document.getElementById("s4SuccessSub");
+    if (successSub) {
+      const skipNote = skipMods > 0 ? `, ${skipMods} skipped` : "";
+      successSub.textContent = `${doneMods} module${doneMods === 1 ? "" : "s"} completed${skipNote} in ${totalElapsed.toFixed(1)}s. Results are saved and ready to review.`;
+    }
+    if (subEl) subEl.textContent = "All applicable audit modules finished. Review your findings in Step 5.";
+    successBanner?.classList.remove("hidden");
   } catch (err) {
     clearInterval(progressInterval);
-    progressBox?.classList.add("hidden");
-    if (runError) runError.textContent = `Audit execution failed: ${err.message}`;
+    State.lastAuditOutcome = "failed";
+
+    let failProgress = null;
+    try {
+      const statusFail = await API.getAuditStatus(ingestRes.session_id);
+      failProgress = statusFail?.progress || null;
+    } catch (_) {}
+
+    const elapsedSec = (Date.now() - auditStartTime) / 1000;
+    if (failProgress) {
+      renderLiveAuditProgress(failProgress, elapsedSec, "FAILED");
+    } else {
+      renderLiveAuditProgress({
+        stage: `Audit failed: ${err.message}`,
+        pct: 100,
+        modules: {
+          statistical_similarity: "failed",
+          missing_patterns: "waiting",
+          predictive_performance: targetCol ? "waiting" : "skipped",
+          authenticity_gaps: "waiting"
+        },
+        metrics: {},
+        events: [{ t: elapsedSec, label: err.message, tone: "error" }]
+      }, elapsedSec, "FAILED");
+    }
+
+    const failStage = failProgress?.failed_stage ? ` during ${failProgress.failed_stage.replace(/_/g, " ")}` : "";
+    const failTitle = document.getElementById("s4FailureTitle");
+    const failSub = document.getElementById("s4FailureSub");
+    if (failTitle) failTitle.textContent = `Analysis failed${failStage}`;
+    if (failSub) failSub.textContent = `${err.message} Your datasets and settings have been preserved so you can retry.`;
+    if (subEl) subEl.textContent = "Execution stopped before completion. Review the error below or retry.";
+    failureBanner?.classList.remove("hidden");
   } finally {
     clearInterval(progressInterval);
     State.isAuditRunning = false;
-    if (btnRun) {
-      btnRun.disabled = false;
-      btnRun.innerHTML = `<span>🚀</span> <span>Run Authenticity-Gap Audit</span>`;
-    }
-    if (btnValProceed) {
-      btnValProceed.disabled = false;
-      btnValProceed.innerHTML = `Continue to Configure Audit &rarr;`;
-    }
+    if (btnRun) btnRun.disabled = false;
+    if (btnValProceed) btnValProceed.disabled = false;
   }
 }
 
@@ -2413,6 +2981,7 @@ function resetNewAuditWorkspace() {
   State.uploadWorkspace.hfFilePath = null;
   State.uploadWorkspace.ingestResult = null;
   State.uploadWorkspace.columnMapping = {};
+  State.lastAuditOutcome = null;
 
   State.workflow.currentScreen = 1;
   State.workflow.maxUnlockedScreen = 1;
@@ -2423,22 +2992,31 @@ function resetNewAuditWorkspace() {
   // Reset active domain card to Banking
   const domainCards = document.querySelectorAll(".domain-card");
   domainCards.forEach((c) => {
-    if (c.getAttribute("data-domain") === "Banking") {
-      c.classList.add("active");
-    } else {
-      c.classList.remove("active");
-    }
+    const isBank = c.getAttribute("data-domain") === "Banking";
+    c.classList.toggle("active", isBank);
+    c.setAttribute("aria-checked", String(isBank));
   });
-  applySelectedDomain("Banking", "", "🏦");
+  applySelectedDomain("Banking", "", "bank");
 
-  ["fileReal", "fileSynth", "fileSynthPathB"].forEach((id) => {
+  ["fileReal", "fileSynth"].forEach((id) => {
     const el = document.getElementById(id);
     if (el) el.value = "";
   });
 
-  ["fileRealBox", "fileSynthBox", "fileSynthBoxPathB", "hfSelectedBanner", "domainSelectedBox", "customDomainContainer", "btnProceedToWorkflow", "auditProgressBox"].forEach((id) => {
+  ["fileRealBox", "fileSynthBox", "hfCardLoadedBox", "hfSelectedBanner", "auditProgressBox", "vhDetailModal", "s4SuccessBanner", "s4FailureBanner"].forEach((id) => {
     document.getElementById(id)?.classList.add("hidden");
   });
+  ["dropzoneReal", "dropzoneSynth"].forEach((id) => {
+    document.getElementById(id)?.classList.remove("hidden");
+  });
+  resetStep4ToReady();
+  setInlineUploadError("realUploadError", "");
+  setInlineUploadError("synthUploadError", "");
+  setInlineUploadError("inspectError", "");
+  document.getElementById("otherDomainBar")?.classList.remove("active");
+  const auditNameInput = document.getElementById("txtAuditName");
+  if (auditNameInput) auditNameInput.value = "";
+  updateStep2Readiness();
 
   const searchInput = document.getElementById("domainSearchInput");
   if (searchInput) searchInput.value = "";
@@ -2518,84 +3096,57 @@ async function loadHistoryDirectory() {
 
     listEl.innerHTML = State.sessions.map((audit) => {
       const isBenchmark = audit.type === "benchmark";
-      const lc = String(audit.lifecycle_state || audit.status || "").toUpperCase();
-      let statusBadge = "";
-      if (isBenchmark) {
-        statusBadge = `<span class="session-badge-ref">Precomputed Benchmark</span>`;
-      } else if (lc === "COMPLETED") {
-        statusBadge = `<span class="session-badge-custom">Completed</span>`;
-      } else if (lc === "VALIDATED") {
-        statusBadge = `<span class="session-badge-custom" style="background:#fef3c7;color:#92400e;">Validated (Not Run)</span>`;
-      } else if (lc === "RUNNING") {
-        statusBadge = `<span class="session-badge-custom" style="background:#dbeafe;color:#1e40af;">Running</span>`;
-      } else if (lc === "FAILED") {
-        statusBadge = `<span class="session-badge-custom" style="background:#fee2e2;color:#991b1b;">Failed</span>`;
-      } else {
-        statusBadge = `<span class="session-badge-custom">${escapeHtml(lc || "Pending")}</span>`;
-      }
+      const statusBadge = isBenchmark
+        ? `<span class="session-badge-ref">Precomputed Benchmark</span>`
+        : `<span class="session-badge-custom">Completed Audit</span>`;
 
-      const domainBadge = `<span class="chip" style="background: var(--surface-subtle); color: var(--text-main);">Domain: ${escapeHtml(audit.domain || "General")}</span>`;
+      const domainBadge = `<span class="chip" style="background: var(--surface-subtle); color: var(--text-main);">Domain: ${audit.domain || "General"}</span>`;
       const dateText = audit.created_at ? new Date(audit.created_at).toLocaleString() : "Reference Benchmark";
 
       let sourceText = "";
       if (audit.source_info && audit.source_info.source) {
-        const repoSuffix = audit.source_info.repo_id ? ` (${audit.source_info.repo_id})` : "";
-        sourceText = `Source: ${audit.source_info.source}${repoSuffix}`;
+        sourceText = `Source: ${audit.source_info.source} (${audit.source_info.repo_id || ""})`;
       } else if (audit.real_filename || audit.synth_filename) {
         sourceText = `Files: ${audit.real_filename || "ref"} vs ${audit.synth_filename || "synth"}`;
       } else {
-        sourceText = "Uploaded Dataset Pair";
+        sourceText = "Bank Marketing Real vs SDV Gaussian Copula Synthetic";
       }
 
-      const kpis = audit.kpis || null;
-      const _kNum = (v) => (v !== undefined && v !== null ? Number(v).toLocaleString() : "—");
-      const totalVal = kpis ? (kpis.total_candidates ?? kpis.total) : undefined;
-      const missingVal = kpis ? (kpis.missing_count ?? kpis.missing) : undefined;
-      const underVal = kpis ? (kpis.underrepresented_count ?? kpis.underrepresented) : undefined;
-      const overVal = kpis ? kpis.overrepresented_count : undefined;
-      const divVal = kpis ? kpis.divergence_count : undefined;
-      const equivVal = kpis ? (kpis.equivalence_count ?? kpis.equivalent) : undefined;
-      const unconfVal = kpis ? (kpis.descriptive_unconfirmed_count ?? kpis.descriptive_gap_unconfirmed) : undefined;
-      const totalCandidates = _kNum(totalVal);
-      const missingCount = _kNum(missingVal);
-      const underCount = _kNum(underVal);
-      const overCount = _kNum(overVal);
-      const divCount = _kNum(divVal);
-      const equivCount = _kNum(equivVal);
-      const unconfCount = _kNum(unconfVal);
+      const kpis = audit.kpis || {};
+      const totalCandidates = kpis.total_candidates ? kpis.total_candidates.toLocaleString() : (isBenchmark ? "2,267" : "—");
+      const missingCount = kpis.missing_count !== undefined ? kpis.missing_count : (isBenchmark ? "11" : "—");
+      const underCount = kpis.underrepresented_count !== undefined ? kpis.underrepresented_count : (isBenchmark ? "4" : "—");
+      const equivCount = kpis.equivalence_count !== undefined ? kpis.equivalence_count : (isBenchmark ? "89" : "—");
 
       return `
         <div class="history-item">
           <div class="history-item-header">
             <div>
               <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-                <span class="history-item-title">${escapeHtml(audit.name)}</span>
+                <span class="history-item-title">${audit.name}</span>
                 ${statusBadge}
                 ${domainBadge}
               </div>
               <div class="history-item-details" style="margin-top: 6px;">
-                <span>🕒 ${escapeHtml(dateText)}</span>
-                <span>📊 ${escapeHtml(sourceText)}</span>
+                <span>🕒 ${dateText}</span>
+                <span>📊 ${sourceText}</span>
               </div>
             </div>
             <div class="history-item-actions">
               <a href="/api/reports/download/local_gap_primary_report.json?session_id=${encodeURIComponent(audit.id)}" class="btn btn-outline btn-sm" download>
                 <span>📥</span> <span>Report (JSON)</span>
               </a>
-              <button class="btn btn-primary btn-sm btn-open-audit" data-id="${escapeHtml(audit.id)}">
+              <button class="btn btn-primary btn-sm btn-open-audit" data-id="${audit.id}">
                 <span>🔬</span> <span>View Results</span>
               </button>
             </div>
           </div>
 
-          <div class="history-kpis-bar" style="flex-wrap: wrap;">
-            <div class="history-kpi-pill">Evaluated: <strong>${totalCandidates}</strong></div>
-            <div class="history-kpi-pill" style="color: var(--status-missing-text);" title="Confirmed missing under FDR control">Missing: <strong>${missingCount}</strong></div>
-            <div class="history-kpi-pill" style="color: var(--status-under-text);" title="Confirmed underrepresented under FDR control">Underrepresented: <strong>${underCount}</strong></div>
-            <div class="history-kpi-pill" style="color: #9a3412;" title="Confirmed overrepresented under FDR control">Overrepresented: <strong>${overCount}</strong></div>
-            <div class="history-kpi-pill" style="color: #92400e;" title="Confirmed two-sided prevalence divergence under FDR control">Divergent: <strong>${divCount}</strong></div>
-            <div class="history-kpi-pill" style="color: var(--status-equivalence-text);" title="Confirmed equivalent within TOST bounds">Equivalent: <strong>${equivCount}</strong></div>
-            <div class="history-kpi-pill" style="background: #fefce8; color: #713f12; border-color: #fde68a;" title="Descriptive gaps lacking formal inferential confirmation (separate from confirmed defects)">Unconfirmed: <strong>${unconfCount}</strong></div>
+          <div class="history-kpis-bar">
+            <div class="history-kpi-pill">Subgroups Evaluated: <strong>${totalCandidates}</strong></div>
+            <div class="history-kpi-pill" style="color: var(--status-missing-text);">Missing: <strong>${missingCount}</strong></div>
+            <div class="history-kpi-pill" style="color: var(--status-under-text);">Severe Depletion: <strong>${underCount}</strong></div>
+            <div class="history-kpi-pill" style="color: var(--status-equivalence-text);">Proven Equivalent: <strong>${equivCount}</strong></div>
           </div>
         </div>
       `;
@@ -2609,7 +3160,7 @@ async function loadHistoryDirectory() {
       });
     });
   } catch (err) {
-    listEl.innerHTML = `<div style="color: #dc2626; padding: 24px;">Failed to load audit history: ${escapeHtml(err.message)}</div>`;
+    listEl.innerHTML = `<div style="color: #dc2626; padding: 24px;">Failed to load audit history: ${err.message}</div>`;
   }
 }
 
@@ -2829,7 +3380,7 @@ async function loadLocalGapsData() {
     if (prevBtn) prevBtn.disabled = res.page <= 1;
     if (nextBtn) nextBtn.disabled = res.page >= res.total_pages;
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: #dc2626; padding: 24px;">Failed to load local gaps: ${escapeHtml(err.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: #dc2626; padding: 24px;">Failed to load local gaps: ${err.message}</td></tr>`;
   }
 }
 
@@ -2858,12 +3409,12 @@ async function openSubgroupDrawer(item) {
       <div style="display: flex; flex-direction: column; gap: 16px;">
         <div>
           <div style="font-size: 0.78rem; font-weight: 700; color: var(--text-subtle); text-transform: uppercase;">Conjunction:</div>
-          <div style="font-size: 1.15rem; font-weight: 700; color: var(--text-main); margin-top: 4px;"><code>${escapeHtml(detail.description)}</code></div>
+          <div style="font-size: 1.15rem; font-weight: 700; color: var(--text-main); margin-top: 4px;"><code>${detail.description}</code></div>
         </div>
 
         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-          <span class="chip">Dimension: ${escapeHtml(detail.dimension)}D</span>
-          <span class="chip">Status: ${escapeHtml(detail.status)}</span>
+          <span class="chip">Dimension: ${detail.dimension}D</span>
+          <span class="chip">Status: ${detail.status}</span>
         </div>
 
         <div class="kpi-grid" style="grid-template-columns: 1fr 1fr; margin-top: 8px;">
@@ -2893,7 +3444,7 @@ async function openSubgroupDrawer(item) {
       </div>
     `;
   } catch (err) {
-    drawerBody.innerHTML = `<div style="color: #dc2626;">Failed to load subgroup details: ${escapeHtml(err.message)}</div>`;
+    drawerBody.innerHTML = `<div style="color: #dc2626;">Failed to load subgroup details: ${err.message}</div>`;
   }
 }
 
@@ -3060,7 +3611,7 @@ async function loadGlobalFidelity() {
         }
         return `
         <tr>
-          <td style="font-weight: 500;">${escapeHtml(nm.column)}</td>
+          <td style="font-weight: 500;">${nm.column}</td>
           <td class="num">${nm.wasserstein_distance.toFixed(4)}</td>
           <td class="num">${normW.toFixed(3)}</td>
           <td>${badgeHtml}</td>
@@ -3084,8 +3635,8 @@ async function loadGlobalFidelity() {
           }
           return `
             <tr>
-              <td style="font-weight: 500;">${escapeHtml(am.column1)} &times; ${escapeHtml(am.column2)}</td>
-              <td style="font-size: 0.8rem; color: var(--text-secondary);">${escapeHtml(am.metric_type)}</td>
+              <td style="font-weight: 500;">${am.column1} &times; ${am.column2}</td>
+              <td style="font-size: 0.8rem; color: var(--text-secondary);">${am.metric_type}</td>
               <td class="num">${realVal}</td>
               <td class="num">${synthVal}</td>
               <td class="num font-bold">${shift}</td>
@@ -3142,11 +3693,11 @@ async function loadDataPreparation() {
     if (schemaTbody && res.schema) {
       schemaTbody.innerHTML = res.schema.map((sc) => `
         <tr>
-          <td style="font-weight: 500;">${escapeHtml(sc.column)}</td>
-          <td style="font-family: var(--font-mono); font-size: 0.8rem;">${escapeHtml(sc.train_type)}</td>
-          <td style="font-family: var(--font-mono); font-size: 0.8rem;">${escapeHtml(sc.holdout_type)}</td>
-          <td style="font-family: var(--font-mono); font-size: 0.8rem;">${escapeHtml(sc.synth_type)}</td>
-          <td class="num">${escapeHtml(sc.unique_values_train)}</td>
+          <td style="font-weight: 500;">${sc.column}</td>
+          <td style="font-family: var(--font-mono); font-size: 0.8rem;">${sc.train_type}</td>
+          <td style="font-family: var(--font-mono); font-size: 0.8rem;">${sc.holdout_type}</td>
+          <td style="font-family: var(--font-mono); font-size: 0.8rem;">${sc.synth_type}</td>
+          <td class="num">${sc.unique_values_train}</td>
         </tr>
       `).join("");
     }
@@ -3154,9 +3705,9 @@ async function loadDataPreparation() {
     const previewTbody = document.getElementById("trainPreviewBody");
     if (previewTbody && res.train_preview && res.train_preview.length > 0) {
       const cols = Object.keys(res.train_preview[0]);
-      document.getElementById("trainPreviewHead").innerHTML = `<tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr>`;
+      document.getElementById("trainPreviewHead").innerHTML = `<tr>${cols.map((c) => `<th>${c}</th>`).join("")}</tr>`;
       previewTbody.innerHTML = res.train_preview.map((row) => `
-        <tr>${cols.map((c) => `<td>${row[c] !== null && row[c] !== undefined ? escapeHtml(String(row[c])) : "<em>null</em>"}</td>`).join("")}</tr>
+        <tr>${cols.map((c) => `<td>${row[c] !== null && row[c] !== undefined ? row[c] : "<em>null</em>"}</td>`).join("")}</tr>
       `).join("");
     }
   } catch (err) {
@@ -3328,7 +3879,7 @@ export async function loadGlobalFidelityDashboard(sessionId = "benchmark") {
 
     const limitationAlert = document.getElementById("gfiLimitationAlert");
     if (limitationAlert) {
-      limitationAlert.innerHTML = `<strong>Error loading Global Fidelity:</strong> ${escapeHtml(err.message || "Failed to load analytical metrics.")}`;
+      limitationAlert.innerHTML = `<strong>Error loading Global Fidelity:</strong> ${err.message || "Failed to load analytical metrics."}`;
     }
   }
 }
@@ -3342,7 +3893,7 @@ function updateGfiTopBar(report, sessionId) {
     sessions.forEach((s) => {
       const sid = s.id || s.session_id;
       if (sid !== "benchmark") {
-        optionsHtml += `<option value="${escapeHtml(sid)}" ${sid === sessionId ? "selected" : ""}>${escapeHtml(s.name || sid)}</option>`;
+        optionsHtml += `<option value="${sid}" ${sid === sessionId ? "selected" : ""}>${s.name || sid}</option>`;
       }
     });
     datasetSelect.innerHTML = optionsHtml;
@@ -3395,11 +3946,30 @@ function updateGfiScoreBanner(report) {
   const execRel = document.getElementById("gfiExecRelSummary");
   if (execRel) {
     const rels = report.feature_relationships || [];
-    const shifted = rels.filter((r) => r.absolute_difference !== null && r.absolute_difference !== undefined && Number(r.absolute_difference) >= 0.10).length;
     if (rels.length > 0) {
-      execRel.textContent = shifted === 0
-        ? `All ${rels.length} column relationships are closely preserved.`
-        : `${shifted} of ${rels.length} column relationships differ.`;
+      let shifted = 0;
+      let slight = 0;
+      let preserved = 0;
+      let hasStatus = false;
+      rels.forEach((r) => {
+        const st = String(r.status || "").trim().toLowerCase();
+        if (st) hasStatus = true;
+        if (st === "shifted") shifted += 1;
+        else if (st === "slight shift") slight += 1;
+        else if (st === "preserved") preserved += 1;
+      });
+      if (hasStatus) {
+        if (shifted === 0 && slight === 0) {
+          execRel.textContent = `All ${rels.length} column relationships are closely preserved.`;
+        } else {
+          execRel.textContent = `${shifted} of ${rels.length} relationships shifted (${slight} slight shift, ${preserved} preserved).`;
+        }
+      } else {
+        const diffCount = rels.filter((r) => r.absolute_difference !== null && r.absolute_difference !== undefined && Number(r.absolute_difference) >= 0.10).length;
+        execRel.textContent = diffCount === 0
+          ? `All ${rels.length} column relationships are closely preserved.`
+          : `${diffCount} of ${rels.length} column relationships differ.`;
+      }
     } else {
       execRel.textContent = exec.relationships_summary || "No relationship comparisons available.";
     }
@@ -3512,7 +4082,7 @@ function updateGfiFeatureList(distMap) {
     select.innerHTML = gfiFeatureList.map((name) => {
       const feat = distMap[name];
       const typeTag = feat.type === "numerical" ? "num" : "cat";
-      return `<option value="${escapeHtml(name)}">${escapeHtml(name)} (${escapeHtml(typeTag)})</option>`;
+      return `<option value="${name}">${name} (${typeTag})</option>`;
     }).join("");
 
     if (gfiFeatureList.length > 0) {
@@ -3669,11 +4239,11 @@ export function updateSelectedFeatureDistribution(featName) {
         </div>
         <div class="gfi-tech-item">
           <div class="gfi-tech-term">Largest Category Shift</div>
-          <div class="gfi-tech-def"><strong>${escapeHtml(d.largest_shift_cat || 'None')}</strong> (${((d.largest_shift_diff || 0) * 100).toFixed(2)}%)</div>
+          <div class="gfi-tech-def"><strong>${d.largest_shift_cat || 'None'}</strong> (${((d.largest_shift_diff || 0) * 100).toFixed(2)}%)</div>
         </div>
         <div class="gfi-tech-item">
           <div class="gfi-tech-term">Extra / Dropped Categories</div>
-          <div class="gfi-tech-def">Extra: ${d.novel_categories?.length ? d.novel_categories.map(c => escapeHtml(c)).join(", ") : "None"} | Dropped: ${d.dropped_categories?.length ? d.dropped_categories.map(c => escapeHtml(c)).join(", ") : "None"}</div>
+          <div class="gfi-tech-def">Extra: ${d.novel_categories?.length ? d.novel_categories.join(", ") : "None"} | Dropped: ${d.dropped_categories?.length ? d.dropped_categories.join(", ") : "None"}</div>
         </div>
         <div class="gfi-tech-item">
           <div class="gfi-tech-term">Missing Values</div>
@@ -3727,17 +4297,9 @@ function updateGfiRelationshipsTable(relationships) {
       badgeLabel = "Slight Diff";
     }
 
-    const mTag = rel.metric_label || (
-      rel.metric_type === "pearson_correlation" ? "Pearson r"
-      : rel.metric_type === "spearman_correlation" ? "Spearman ρ"
-      : rel.metric_type === "cramers_v" ? "Cramér's V"
-      : ""
-    );
-    const mBadge = mTag ? ` <span style="font-size:0.68rem;font-weight:500;color:#64748b;background:#f1f5f9;padding:1px 5px;border-radius:4px;margin-left:4px;">${escapeHtml(mTag)}</span>` : "";
-
     return `
       <tr data-rel-idx="${rel.index || idx + 1}" title="Click for details">
-        <td style="font-weight: 600; color: #14241d;">${escapeHtml(rel.feature_pair)}${mBadge}</td>
+        <td style="font-weight: 600; color: #14241d;">${rel.feature_pair}</td>
         <td style="text-align: right; font-family: var(--font-mono); font-size: 0.78rem;">${rel.real_value !== null ? Number(rel.real_value).toFixed(2) : "—"}</td>
         <td style="text-align: right; font-family: var(--font-mono); font-size: 0.78rem;">${rel.synthetic_value !== null ? Number(rel.synthetic_value).toFixed(2) : "—"}</td>
         <td style="text-align: center;"><span class="gfi-badge-status ${badgeClass}">${badgeLabel}</span></td>
@@ -3846,7 +4408,7 @@ function openGfiRelationshipDetailModal(rel) {
   const bodyHtml = `
     <div style="display:flex; flex-direction:column; gap:14px;">
       <div style="background:#f2efe8; border:1px solid #e2ddd3; border-radius:8px; padding:12px 14px;">
-        <div style="font-size:1.05rem; font-weight:700; color:#14241d;">${escapeHtml(col1)} and ${escapeHtml(col2)}</div>
+        <div style="font-size:1.05rem; font-weight:700; color:#14241d;">${col1} and ${col2}</div>
         <div style="font-size:0.86rem; color:#3c4e46; margin-top:4px; line-height:1.45;">${plainTakeaway}</div>
       </div>
 
@@ -3897,14 +4459,26 @@ function updateGfiDataIntegrity(integrity) {
   const affEl = document.getElementById("gfiIntegAffected");
   if (affEl) affEl.textContent = integrity.affected_records || 0;
 
-  const rules = integrity.rules || [];
-  const topRules = rules.slice(0, 4);
+  const rules = Array.isArray(integrity.rules) ? integrity.rules : [];
+  // Sort flagged / Needs Review rules first so issues are never hidden off the top
+  const sortedRules = [...rules].sort((a, b) => {
+    const ap = a.status === "Passed" ? 1 : 0;
+    const bp = b.status === "Passed" ? 1 : 0;
+    if (ap !== bp) return ap - bp;
+    return (Number(b.violations) || 0) - (Number(a.violations) || 0);
+  });
+
+  const flaggedRules = sortedRules.filter((r) => r.status !== "Passed");
 
   const descEl = document.getElementById("gfiIntegDesc");
   if (descEl) {
-    descEl.textContent = rules.length > 0
-      ? `Showing ${topRules.length} of ${integrity.total_rules || rules.length} data checks.`
-      : "No data checks configured for this dataset.";
+    if (rules.length === 0) {
+      descEl.textContent = "No data checks configured for this dataset.";
+    } else if (flaggedRules.length > 0) {
+      descEl.textContent = `${flaggedRules.length} check(s) require review across ${integrity.total_rules || rules.length} evaluated checks.`;
+    } else {
+      descEl.textContent = `All ${integrity.total_rules || rules.length} evaluated validity checks passed with no detected issues.`;
+    }
   }
 
   const btnRulesText = document.getElementById("btnGfiViewAllRulesText");
@@ -3912,20 +4486,81 @@ function updateGfiDataIntegrity(integrity) {
     btnRulesText.textContent = `View All ${integrity.total_rules || rules.length} Data Checks`;
   }
 
+  // Render clear, factual explanation cards for every flagged / Needs Review check
+  const flaggedHost = document.getElementById("gfiFlaggedChecksContainer");
+  if (flaggedHost) {
+    if (flaggedRules.length === 0) {
+      flaggedHost.innerHTML = "";
+    } else {
+      flaggedHost.innerHTML = flaggedRules.map((r) => {
+        const colNote = r.column ? ` (${escapeHtml(r.column)})` : "";
+        const checkedNum = r.eligible_records ? formatNum(r.eligible_records) : "—";
+        const violNum = r.violations !== undefined && r.violations !== null ? formatNum(r.violations) : "unknown";
+        const rateTxt = r.rate ? ` (${escapeHtml(r.rate)})` : "";
+
+        const synthV = Number(r.synthetic_violations) || 0;
+        const realV = Number(r.real_violations) || 0;
+        let attentionBadge = "Review recommended";
+        let attentionDetail = "Inspect the flagged check before relying on synthetic records for this column.";
+        if (synthV > 0 && realV > 0) {
+          attentionBadge = "Action recommended (Both datasets)";
+          attentionDetail = `${formatNum(synthV)} issue(s) in synthetic data and ${formatNum(realV)} issue(s) in real reference data.`;
+        } else if (synthV > 0) {
+          attentionBadge = "Action recommended (Synthetic)";
+          attentionDetail = `${formatNum(synthV)} issue(s) detected in the synthetic dataset (none in real reference).`;
+        } else if (realV > 0) {
+          attentionBadge = "Informational (Reference data)";
+          attentionDetail = `${formatNum(realV)} issue(s) detected in the real reference dataset (synthetic data had 0).`;
+        }
+
+        const whatFound = r.description || r.condition_checked
+          ? `${formatNum(r.violations ?? 0)} of ${checkedNum} records${rateTxt} violate ${r.condition_checked || r.description}.`
+          : `${violNum} issue(s) across ${checkedNum} checked records${rateTxt}.`;
+
+        const whyText = r.why_it_matters
+          ? firstSentence(r.why_it_matters)
+          : "Rule significance not provided by the backend.";
+
+        const actionLine = synthV > 0
+          ? "Review or filter affected synthetic records before relying on this column."
+          : (realV > 0 ? "Detected in reference data only — no synthetic fix needed." : "Review flagged rule.");
+
+        return `
+          <div style="background:#fffaf0; border:1px solid #edd09a; border-left:4px solid #b76e14; border-radius:10px; padding:12px 15px; display:flex; flex-direction:column; gap:4px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+              <div style="font-size:0.9rem; font-weight:700; color:#11241c;">
+                Needs Review: ${escapeHtml(r.rule || "Data Check")}${colNote}
+              </div>
+              <span style="font-size:0.72rem; font-weight:700; padding:2px 9px; border-radius:999px; background:#fdf0d5; color:#8a4e0c; border:1px solid #edd09a;">${escapeHtml(attentionBadge)}</span>
+            </div>
+            <div style="font-size:0.82rem; color:#2b3f36; line-height:1.4;"><strong>Detected:</strong> ${escapeHtml(whatFound)}</div>
+            <div style="font-size:0.81rem; color:#4b5f55; line-height:1.4;"><strong>Why it matters:</strong> ${escapeHtml(whyText)}</div>
+            <div style="font-size:0.8rem; color:#6d4c1d; line-height:1.4;"><strong>Action:</strong> ${escapeHtml(actionLine)}</div>
+          </div>
+        `;
+      }).join("");
+    }
+  }
+
   const tbody = document.getElementById("gfiIntegTableBody");
   if (tbody) {
-    if (rules.length === 0) {
+    if (sortedRules.length === 0) {
       tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; color:#5d6e66; padding:16px;">No data checks configured for this dataset.</td></tr>`;
       return;
     }
-    tbody.innerHTML = topRules.map((r) => {
+    tbody.innerHTML = sortedRules.map((r) => {
       const isPass = r.status === "Passed";
+      const subText = r.description || r.condition_checked || "";
+      const rowBg = isPass ? "" : "background:#fffcf4;";
       return `
-        <tr>
-          <td style="font-weight: 600; color: #14241d;">${escapeHtml(r.rule)}</td>
-          <td style="color: #5d6e66; font-size: 0.78rem;">${escapeHtml(r.dataset)}</td>
+        <tr style="${rowBg}">
+          <td>
+            <div style="font-weight: 600; color: #14241d;">${escapeHtml(r.rule || "Check")}</div>
+            ${subText ? `<div style="font-size: 0.74rem; color: #5d6e66; margin-top: 1px;">${escapeHtml(subText)}</div>` : ""}
+          </td>
+          <td style="color: #5d6e66; font-size: 0.78rem;">${escapeHtml(r.dataset || "—")}</td>
           <td style="text-align: right; font-family: var(--font-mono); font-size: 0.78rem;">${r.eligible_records ? formatNum(r.eligible_records) : "—"}</td>
-          <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: ${isPass ? "#0a5136" : "#92201b"};">${r.violations}</td>
+          <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: ${isPass ? "#0a5136" : "#92201b"};">${r.violations !== undefined && r.violations !== null ? formatNum(r.violations) : "—"}</td>
           <td style="text-align: center;">
             <span class="gfi-badge-status ${isPass ? "gfi-badge-preserved" : "gfi-badge-large"}">${isPass ? "Passed" : "Needs Review"}</span>
           </td>
@@ -3956,11 +4591,11 @@ function updateGfiValidationList(validations) {
         <div class="gfi-val-item-left">
           <span class="gfi-val-item-icon ${iconClass}">${iconChar}</span>
           <div>
-            <div class="gfi-val-name">${escapeHtml(v.name)}</div>
-            <div class="gfi-val-desc">${escapeHtml(v.description)}</div>
+            <div class="gfi-val-name">${v.name}</div>
+            <div class="gfi-val-desc">${v.description}</div>
           </div>
         </div>
-        <span class="gfi-val-badge ${badgeClass}">${escapeHtml(v.status)}</span>
+        <span class="gfi-val-badge ${badgeClass}">${v.status}</span>
       </div>
     `;
   }).join("");
@@ -3985,32 +4620,32 @@ function showGfiValidationDetailModal(v) {
     <div style="display:flex; flex-direction:column; gap:16px;">
       <div style="display:flex; justify-content:space-between; align-items:center; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px 14px;">
         <div>
-          <div style="font-size:1.05rem; font-weight:700; color:#0f172a;">${escapeHtml(v.name)}</div>
-          <div style="font-size:0.78rem; color:#64748b; margin-top:2px;">${escapeHtml(v.description)}</div>
+          <div style="font-size:1.05rem; font-weight:700; color:#0f172a;">${v.name}</div>
+          <div style="font-size:0.78rem; color:#64748b; margin-top:2px;">${v.description}</div>
         </div>
-        <span class="gfi-val-badge ${isPass ? 'passed' : isNA ? 'not-available' : 'partial'}" style="font-size:0.8rem; padding:4px 10px;">${escapeHtml(v.status)}</span>
+        <span class="gfi-val-badge ${isPass ? 'passed' : isNA ? 'not-available' : 'partial'}" style="font-size:0.8rem; padding:4px 10px;">${v.status}</span>
       </div>
 
       <div>
         <div style="font-size:0.74rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#334155; margin-bottom:4px;">1. Purpose in Plain Language</div>
-        <div style="font-size:0.82rem; color:#475569; line-height:1.5;">${escapeHtml(v.purpose || v.description)}</div>
+        <div style="font-size:0.82rem; color:#475569; line-height:1.5;">${v.purpose || v.description}</div>
       </div>
 
       <div>
         <div style="font-size:0.74rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#334155; margin-bottom:4px;">2. Actual Execution Result & Evidence</div>
         <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:10px 12px; font-size:0.8rem; font-family:var(--font-mono); color:#1e293b;">
-          ${escapeHtml(v.evidence || "No specific evidence recorded.")}
+          ${v.evidence || "No specific evidence recorded."}
         </div>
       </div>
 
       <div>
         <div style="font-size:0.74rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#334155; margin-bottom:4px;">3. What This Result Establishes</div>
-        <div style="font-size:0.82rem; color:#065f46; line-height:1.5;">${escapeHtml(v.what_it_establishes || "Verifies that the analytical pipeline operates as calibrated.")}</div>
+        <div style="font-size:0.82rem; color:#065f46; line-height:1.5;">${v.what_it_establishes || "Verifies that the analytical pipeline operates as calibrated."}</div>
       </div>
 
       <div>
         <div style="font-size:0.74rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#334155; margin-bottom:4px;">4. Limitations & Methodological Boundaries</div>
-        <div style="font-size:0.8rem; color:#64748b; line-height:1.5;">${escapeHtml(v.limitations || "Operates strictly within the scope of global aggregate fidelity.")}</div>
+        <div style="font-size:0.8rem; color:#64748b; line-height:1.5;">${v.limitations || "Operates strictly within the scope of global aggregate fidelity."}</div>
       </div>
     </div>
   `;
@@ -4037,7 +4672,7 @@ function updateGfiFindingsList(findings) {
       <div class="gfi-finding-card" data-finding-idx="${idx}" style="cursor:pointer;" title="Click to view details and jump to comparison">
         <div class="gfi-finding-left">
           <span class="gfi-finding-icon">${iconChar}</span>
-          <span class="gfi-finding-text">${escapeHtml(f.text)}</span>
+          <span class="gfi-finding-text">${f.text}</span>
         </div>
         <span class="gfi-finding-chevron">›</span>
       </div>
@@ -4089,7 +4724,7 @@ function showGfiDetailedStatsModal(featName) {
     const d = feat.detailed_stats || {};
     bodyHtml = `
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
-        <span style="font-size:1.1rem; font-weight:700; color:#0f172a;">${escapeHtml(feat.name)} <span style="font-size:0.8rem; color:#2563eb;">(Numerical Feature)</span></span>
+        <span style="font-size:1.1rem; font-weight:700; color:#0f172a;">${feat.name} <span style="font-size:0.8rem; color:#2563eb;">(Numerical Feature)</span></span>
         <span class="gfi-diff-badge" style="background:#0e3e2d;">Diff: ${feat.wasserstein_distance !== null ? Number(feat.wasserstein_distance).toFixed(2) : "—"}${unit}</span>
       </div>
 
@@ -4127,7 +4762,7 @@ function showGfiDetailedStatsModal(featName) {
           <div style="font-size:0.75rem; color:#3c4e46; margin-top:4px;">Lower values mean the synthetic column is closer to the real data.</div>
         </div>
       </div>
-      <div style="font-size:0.8rem; color:#475569;">${escapeHtml(feat.interpretation)}</div>
+      <div style="font-size:0.8rem; color:#475569;">${feat.interpretation}</div>
     `;
   } else {
     const cats = (feat.chart_data && feat.chart_data.categories) || [];
@@ -4140,7 +4775,7 @@ function showGfiDetailedStatsModal(featName) {
       const diff = Math.abs((realP[idx] || 0) - (synthP[idx] || 0));
       return `
         <tr>
-          <td style="font-weight:600;">${escapeHtml(cat)}</td>
+          <td style="font-weight:600;">${cat}</td>
           <td style="text-align:right; font-family:var(--font-mono);">${rp}</td>
           <td style="text-align:right; font-family:var(--font-mono);">${sp}</td>
           <td style="text-align:right; font-family:var(--font-mono); font-weight:600; color:${diff > 0.05 ? '#b45309' : '#059669'};">${(diff * 100).toFixed(1)}%</td>
@@ -4150,7 +4785,7 @@ function showGfiDetailedStatsModal(featName) {
 
     bodyHtml = `
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
-        <span style="font-size:1.1rem; font-weight:700; color:#0f172a;">${escapeHtml(feat.name)} <span style="font-size:0.8rem; color:#7c3aed;">(Categorical Feature)</span></span>
+        <span style="font-size:1.1rem; font-weight:700; color:#0f172a;">${feat.name} <span style="font-size:0.8rem; color:#7c3aed;">(Categorical Feature)</span></span>
         <span class="gfi-diff-badge" style="background:#2563eb;">TVD = ${feat.tvd !== null ? Number(feat.tvd).toFixed(3) : "—"}</span>
       </div>
 
@@ -4174,7 +4809,7 @@ function showGfiDetailedStatsModal(featName) {
           </tbody>
         </table>
       </div>
-      <div style="font-size:0.8rem; color:#475569;">${escapeHtml(feat.interpretation)}</div>
+      <div style="font-size:0.8rem; color:#475569;">${feat.interpretation}</div>
     `;
   }
 
@@ -4198,7 +4833,7 @@ function showGfiAllRelationshipsModal() {
 
     return `
       <tr data-rel-modal-idx="${rel.index || idx + 1}" style="cursor:pointer;" title="Click for details">
-        <td style="font-weight:600; color:#14241d;">${escapeHtml(rel.feature_pair)}</td>
+        <td style="font-weight:600; color:#14241d;">${rel.feature_pair}</td>
         <td style="text-align:right; font-family:var(--font-mono); font-size:0.78rem;">${rel.real_value !== null ? Number(rel.real_value).toFixed(2) : "—"}</td>
         <td style="text-align:right; font-family:var(--font-mono); font-size:0.78rem;">${rel.synthetic_value !== null ? Number(rel.synthetic_value).toFixed(2) : "—"}</td>
         <td style="text-align:center;"><span class="gfi-badge-status ${badgeClass}">${badgeLabel}</span></td>
@@ -4252,8 +4887,8 @@ function showGfiAllRulesModal() {
     const isPass = r.status === "Passed";
     return `
       <tr>
-        <td style="font-weight:600; color:#14241d;">${escapeHtml(r.rule)}</td>
-        <td style="color:#5d6e66; font-size:0.78rem;">${escapeHtml(r.dataset)}</td>
+        <td style="font-weight:600; color:#14241d;">${r.rule}</td>
+        <td style="color:#5d6e66; font-size:0.78rem;">${r.dataset}</td>
         <td style="text-align:right; font-family:var(--font-mono); font-size:0.78rem;">${r.eligible_records ? formatNum(r.eligible_records) : "—"}</td>
         <td style="text-align:right; font-family:var(--font-mono); font-weight:600; color:${isPass ? '#0a5136' : '#92201b'};">${r.violations}</td>
         <td style="text-align:center;">
@@ -4296,7 +4931,7 @@ function showGfiSingleFindingModal(finding) {
   if (finding.action_target === "distribution" && finding.target_feature) {
     actionBtnHtml = `
       <button class="btn btn-sm btn-primary" id="btnGfiJumpToFeature" style="margin-top:12px;" type="button">
-        Jump to Feature Comparison (${escapeHtml(finding.target_feature)}) →
+        Jump to Feature Comparison (${finding.target_feature}) →
       </button>
     `;
   } else if (finding.action_target === "relationship") {
@@ -4315,10 +4950,10 @@ function showGfiSingleFindingModal(finding) {
 
   const bodyHtml = `
     <div style="padding:10px 0; display:flex; flex-direction:column; gap:14px;">
-      <div style="font-size:1.05rem; font-weight:700; color:#0f172a;">${escapeHtml(finding.text)}</div>
+      <div style="font-size:1.05rem; font-weight:700; color:#0f172a;">${finding.text}</div>
       <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:14px; font-size:0.84rem; color:#334155; line-height:1.6;">
         <strong>Observed Difference & Evidence:</strong><br/>
-        ${escapeHtml(finding.detail)}
+        ${finding.detail}
       </div>
       <div style="font-size:0.8rem; color:#64748b;">
         <strong>Statistical Takeaway:</strong> Review the detailed distributions, correlations, and domain constraints before downstream model training or deployment.
@@ -4423,6 +5058,26 @@ export function initLocalRealityCoverage() {
     });
   }
 
+  const btnDetailRealSynth = document.getElementById("btnLrcDetailRealVsSynth");
+  const btnDetailGap = document.getElementById("btnLrcDetailGap");
+  if (btnDetailRealSynth) {
+    btnDetailRealSynth.addEventListener("click", () => openLrcChartDetailModal("real_vs_synth"));
+  }
+  if (btnDetailGap) {
+    btnDetailGap.addEventListener("click", () => openLrcChartDetailModal("gap"));
+  }
+
+  const lrcChartModal = document.getElementById("lrcChartDetailModal");
+  document.getElementById("btnCloseLrcChartModal")?.addEventListener("click", closeLrcChartDetailModal);
+  lrcChartModal?.addEventListener("click", (e) => {
+    if (e.target.id === "lrcChartDetailModal") closeLrcChartDetailModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && lrcChartModal && !lrcChartModal.classList.contains("hidden")) {
+      closeLrcChartDetailModal();
+    }
+  });
+
   // Dataset Session Select
   const selectSession = document.getElementById("lrcDatasetSelect");
   if (selectSession) {
@@ -4454,7 +5109,95 @@ export function initLocalRealityCoverage() {
   }
 }
 
+const LRC_FIELD_LABELS = {
+  "cons.conf.idx": "consumer confidence",
+  "cons.price.idx": "price index",
+  "nr.employed": "employment level",
+  "emp.var.rate": "employment variation",
+  "euribor3m": "Euribor 3-month rate",
+  "month": "month",
+  "contact": "contact channel",
+  "pdays": "days since prior contact",
+  "previous": "prior contacts",
+  "campaign": "campaign contacts",
+  "duration": "call duration",
+  "job": "job category",
+  "education": "education level",
+  "marital": "marital status",
+  "housing": "housing loan",
+  "loan": "personal loan",
+  "default": "credit default",
+  "poutcome": "prior campaign outcome",
+};
+
+const LRC_MONTH_LABELS = {
+  jan: "January", feb: "February", mar: "March", apr: "April",
+  may: "May", jun: "June", jul: "July", aug: "August",
+  sep: "September", oct: "October", nov: "November", dec: "December",
+};
+
+function formatLrcRegionHeading(card) {
+  const rawName = String(card?.name || "").trim();
+  const rawDef = String(card?.definition || card?.condition || card?.description || "").trim();
+  // Preserve backend human-readable titles (e.g., "First-time campaign contacts") verbatim
+  const isRawExpr = /[:&≤≥<>]/.test(rawName) || /\bto\b/i.test(rawName);
+  if (!rawName || !isRawExpr) {
+    return { title: rawName, subtitle: rawDef };
+  }
+
+  const clauses = rawName.split("&").map((s) => s.trim()).filter(Boolean).map((clause) => {
+    const colonIdx = clause.indexOf(":");
+    if (colonIdx === -1) return { col: "", label: clause.toLowerCase(), val: "", shortTitle: clause };
+    const colKey = clause.slice(0, colonIdx).trim().toLowerCase();
+    const rawVal = clause.slice(colonIdx + 1).trim();
+    const label = LRC_FIELD_LABELS[colKey] || colKey.replace(/[._]/g, " ");
+
+    if (colKey === "month") {
+      const mName = LRC_MONTH_LABELS[rawVal.toLowerCase()] || rawVal;
+      return { col: colKey, label, val: mName, shortTitle: `${mName} contacts`, detail: `Month: ${mName}` };
+    }
+    if (colKey === "contact") {
+      const cap = rawVal.charAt(0).toUpperCase() + rawVal.slice(1);
+      return { col: colKey, label, val: rawVal, shortTitle: `${cap} contacts`, detail: `Contact: ${rawVal}` };
+    }
+
+    const detail = `${label.charAt(0).toUpperCase() + label.slice(1)} (${rawVal})`;
+    if (/^[≤<]/.test(rawVal)) {
+      return { col: colKey, label, val: rawVal, shortTitle: `lower ${label}`, detail };
+    }
+    if (/^[>≥]/.test(rawVal)) {
+      return { col: colKey, label, val: rawVal, shortTitle: `higher ${label}`, detail };
+    }
+    if (/\bto\b/i.test(rawVal)) {
+      const hasNeg = /-\d/.test(rawVal);
+      const compactRange = hasNeg ? rawVal : rawVal.replace(/\s+to\s+/i, "–");
+      const shortTitle = hasNeg ? label : `${label} (${compactRange})`;
+      return { col: colKey, label, val: rawVal, shortTitle, detail, isRange: true, plainLabel: label };
+    }
+    return { col: colKey, label, val: rawVal, shortTitle: `${label}: ${rawVal}`, detail };
+  });
+
+  if (clauses.length === 0) {
+    return { title: rawName, subtitle: rawDef };
+  }
+
+  // Build concise, readable, factual heading (use range token only on primary clause if needed to distinguish duplicates)
+  const titleParts = clauses.map((c, idx) => {
+    if (idx > 0 && c.isRange && c.plainLabel) return c.plainLabel;
+    return c.shortTitle;
+  });
+  let title = titleParts.join(" & ");
+  title = title.charAt(0).toUpperCase() + title.slice(1);
+  // Keep heading clean & scannable when first clause is a raw confidence range alongside another macro feature
+  const subtitle = clauses.map((c) => c.detail || `${c.label}: ${c.val}`).join(" and ");
+  return { title, subtitle };
+}
+
+let _lrcLoadSeq = 0;
+let _lrcLoadedSessionId = null;
+
 export async function loadLocalRealityCoverageDashboard(sessionId = "benchmark") {
+  const loadSeq = ++_lrcLoadSeq;
   const selectSession = document.getElementById("lrcDatasetSelect");
   if (selectSession) {
     selectSession.innerHTML = "";
@@ -4489,21 +5232,46 @@ export async function loadLocalRealityCoverageDashboard(sessionId = "benchmark")
 
   try {
     const data = await API.getLocalRealityCoverageSummary(sessionId);
+    if (loadSeq !== _lrcLoadSeq) return;
     if (!data || data.error) {
       throw new Error(data?.message || data?.error || "Failed to load Local Reality Coverage data.");
     }
+    _lrcLoadedSessionId = sessionId;
     State.localRealityCoverageData = data;
 
-    // 1. Update Summary Banner
+    // 1. Update Summary Banner (with concise, evidence-based main finding — NO new card)
     const banner = data.summary_banner || {};
     const bannerHeadline = document.getElementById("lrcBannerHeadline");
     const bannerSubtitle = document.getElementById("lrcBannerSubtitle");
     const totalExamined = document.getElementById("lrcTotalExamined");
     const notFlagged = document.getElementById("lrcNotFlagged");
     const flaggedCount = document.getElementById("lrcFlaggedCount");
+    const flaggedCards = Array.isArray(data.flagged_cards) ? data.flagged_cards : [];
 
     if (bannerHeadline) bannerHeadline.textContent = banner.headline || "0 regions need attention";
-    if (bannerSubtitle) bannerSubtitle.textContent = banner.subtitle || "Subgroup underrepresentation analysis completed.";
+    if (bannerSubtitle) {
+      if (flaggedCards.length > 0) {
+        const totalStr = formatNum(banner.total_regions_examined);
+        const flaggedNum = Number(banner.regions_flagged ?? flaggedCards.length);
+        const topCard = flaggedCards[0];
+        const topTitle = formatLrcRegionHeading(topCard).title.toLowerCase();
+        // Identify the most common actual backend category among flagged regions
+        const catCounts = new Map();
+        flaggedCards.forEach((c) => {
+          const k = String(c.category || "").trim();
+          if (k) catCounts.set(k, (catCounts.get(k) || 0) + 1);
+        });
+        const topCatEntry = [...catCounts.entries()].sort((a, b) => b[1] - a[1])[0];
+        const catPhrase = (topCatEntry && topCatEntry[1] >= 2)
+          ? `, with ${topCatEntry[1]} of ${flaggedCards.length} in ${topCatEntry[0].toLowerCase()}`
+          : "";
+        bannerSubtitle.textContent =
+          `Out of ${totalStr} regions examined, ${flaggedNum} showed lower representation in the synthetic data${catPhrase}. ` +
+          `The largest gap is in ${topTitle} (${topCard.real_pct}% real vs. ${topCard.synth_pct}% synthetic, ${topCard.fewer_per_100} fewer per 100).`;
+      } else {
+        bannerSubtitle.textContent = banner.subtitle || "Subgroup underrepresentation analysis completed.";
+      }
+    }
     const modeBanner = document.getElementById("lrcEvalModeBanner");
     if (modeBanner) {
       if (data.evaluation_mode === "exploratory_in_sample") {
@@ -4526,23 +5294,9 @@ export async function loadLocalRealityCoverageDashboard(sessionId = "benchmark")
     }
     if (totalExamined) totalExamined.textContent = formatNum(banner.total_regions_examined);
     if (notFlagged) notFlagged.textContent = formatNum(banner.regions_not_flagged);
-    const sc = data.summary_counts || banner.summary_counts || null;
-    if (flaggedCount) {
-      const confirmedDefects = (sc && typeof sc.confirmed_defects_total === "number")
-        ? sc.confirmed_defects_total
-        : (typeof banner.confirmed_defects_count === "number" ? banner.confirmed_defects_count : banner.regions_flagged);
-      flaggedCount.textContent = formatNum(confirmedDefects);
-    }
-    const unconfEl = document.getElementById("lrcUnconfirmedCount");
-    if (unconfEl) {
-      const unconfCnt = (sc && typeof sc.descriptive_unconfirmed_total === "number")
-        ? sc.descriptive_unconfirmed_total
-        : (typeof banner.descriptive_unconfirmed_count === "number" ? banner.descriptive_unconfirmed_count : null);
-      unconfEl.textContent = unconfCnt !== null ? formatNum(unconfCnt) : "—";
-    }
+    if (flaggedCount) flaggedCount.textContent = formatNum(banner.regions_flagged);
 
     // 2. Render Flagged-Group Cards
-    const flaggedCards = data.flagged_cards || [];
     if (!cardsContainer) return;
 
     if (data.status === "pending_audit" || data.has_active_audit === false) {
@@ -4565,92 +5319,200 @@ export async function loadLocalRealityCoverageDashboard(sessionId = "benchmark")
       `;
     } else {
       cardsContainer.innerHTML = "";
-      flaggedCards.forEach((card) => {
+      // Format raw condition strings into readable headings while keeping backend human titles untouched
+      const prepared = flaggedCards.map((card) => ({ card, heading: formatLrcRegionHeading(card) }));
+      prepared.forEach((item) => {
+        const card = item.card;
         const cardEl = document.createElement("div");
         cardEl.className = "lrc-card";
-        const conditionText = card.definition || card.condition || card.description || "";
+        const realNum = Number(card.real_pct);
+        const synthNum = Number(card.synth_pct);
+        const barMax = Math.max(realNum || 0, synthNum || 0, 1);
+        const realBarW = Math.max(0, Math.min(100, ((realNum || 0) / barMax) * 100));
+        const synthBarW = Math.max(0, Math.min(100, ((synthNum || 0) / barMax) * 100));
+        const catText = String(card.category || "").trim();
+        const statusKey = String(card.status || "").toLowerCase();
+        const statusLabel = statusKey === "statistically_supported_underrepresented"
+          ? "Strongly underrepresented"
+          : (statusKey === "statistically_supported_divergence" ? "Lower than real data" : "");
+        const statusCls = statusKey === "statistically_supported_underrepresented" ? "is-strong" : "is-divergent";
+        const relPct = (typeof card.relative_gap_pct === "number" && Number.isFinite(card.relative_gap_pct))
+          ? `${Math.round(card.relative_gap_pct)}% less common`
+          : "";
+
         cardEl.innerHTML = `
           <div class="lrc-card-top">
-            <span class="lrc-card-rank">${card.rank}</span>
+            <span class="lrc-card-rank">${escapeHtml(card.rank)}</span>
             <div class="lrc-card-headings">
-              <h3 class="lrc-card-name">${escapeHtml(card.name)}</h3>
-              <p class="lrc-card-def">${escapeHtml(conditionText)}</p>
+              <h3 class="lrc-card-name">${escapeHtml(item.heading.title)}</h3>
+              <p class="lrc-card-def">${escapeHtml(item.heading.subtitle)}</p>
+              ${(catText || statusLabel) ? `
+                <div class="lrc-card-tags">
+                  ${statusLabel ? `<span class="lrc-status-chip ${statusCls}">${escapeHtml(statusLabel)}</span>` : ""}
+                  ${catText ? `<span class="lrc-cat-chip">${escapeHtml(catText)}</span>` : ""}
+                </div>
+              ` : ""}
             </div>
           </div>
 
           <div class="lrc-card-stats">
             <div class="lrc-stat-box">
-              <span class="lrc-stat-val">${card.real_pct}%</span>
+              <span class="lrc-stat-val">${escapeHtml(card.real_pct)}%</span>
               <span class="lrc-stat-sub">in real data</span>
             </div>
             <div class="lrc-stat-box">
-              <span class="lrc-stat-val">${card.synth_pct}%</span>
+              <span class="lrc-stat-val">${escapeHtml(card.synth_pct)}%</span>
               <span class="lrc-stat-sub">in synthetic data</span>
             </div>
             <div class="lrc-fewer-badge">
-              <div class="lrc-fewer-val">${card.fewer_per_100} fewer</div>
-              <div class="lrc-fewer-sub">per 100</div>
+              <div class="lrc-fewer-val">${escapeHtml(card.fewer_per_100)} fewer</div>
+              <div class="lrc-fewer-sub">${escapeHtml(relPct || "per 100")}</div>
             </div>
           </div>
 
-          <div class="lrc-card-action">
-            <button class="lrc-btn-detail btn-view-group-detail" type="button" data-rank="${card.rank}">
-              <span>View details</span>
-              <span>&rarr;</span>
-            </button>
+          <div class="lrc-mini-bars" aria-hidden="true">
+            <div class="lrc-mini-bar-row">
+              <span class="lrc-mini-bar-fill real" style="width:${realBarW.toFixed(1)}%;"></span>
+            </div>
+            <div class="lrc-mini-bar-row">
+              <span class="lrc-mini-bar-fill synth" style="width:${synthBarW.toFixed(1)}%;"></span>
+            </div>
           </div>
         `;
-
-        const viewBtn = cardEl.querySelector(".btn-view-group-detail");
-        if (viewBtn) {
-          viewBtn.addEventListener("click", () => {
-            openLrcGroupDetailModal(card);
-          });
-        }
 
         cardsContainer.appendChild(cardEl);
       });
     }
 
-    // 3. Render 4 Visualizations
+    // 3. Render ONLY the 2 Focused Visualizations with humanized tooltip labels
     const viz = data.visualizations || {};
-    if (viz.representation_gap) {
-      renderLrcGapByGroupChart("lrcChartGapCanvas", viz.representation_gap);
+    const readableNames = flaggedCards.map((c) => formatLrcRegionHeading(c).title);
+    if (viz.real_vs_synthetic) {
+      const rvsData = {
+        ...viz.real_vs_synthetic,
+        names: readableNames.length === (viz.real_vs_synthetic.labels || []).length
+          ? readableNames
+          : viz.real_vs_synthetic.names,
+      };
+      renderLrcRealVsSynthBarChart("lrcChartRealVsSynthCanvas", rvsData);
     }
-    if (viz.share_of_records) {
-      renderLrcShareDonutChart("lrcChartShareCanvas", viz.share_of_records);
-      const shareDesc = document.getElementById("lrcChartShareDesc");
-      if (shareDesc && viz.share_of_records.note) {
-        shareDesc.textContent = viz.share_of_records.note;
+    if (viz.representation_gap) {
+      const gapData = {
+        ...viz.representation_gap,
+        full_names: readableNames.length === (viz.representation_gap.ranks || []).length
+          ? readableNames
+          : viz.representation_gap.full_names,
+      };
+      renderLrcGapByGroupChart("lrcChartGapCanvas", gapData);
+    }
+    // Sync final canvas sizing on the next paint after tab activation
+    requestAnimationFrame(() => {
+      if (loadSeq !== _lrcLoadSeq) return;
+      try { State.charts.lrcRealVsSynthChart?.resize(); } catch (_) {}
+      try { State.charts.lrcGapChart?.resize(); } catch (_) {}
+    });
+
+    // 4. Update Key Takeaway with human-readable region name (no raw expressions)
+    const takeawayEl = document.getElementById("lrcKeyTakeawayText");
+    if (takeawayEl) {
+      if (flaggedCards.length > 0) {
+        const topCard = flaggedCards[0];
+        const topTitle = formatLrcRegionHeading(topCard).title.toLowerCase();
+        const gapVal = topCard.diff_pts ?? topCard.fewer_per_100;
+        takeawayEl.textContent =
+          `These ${flaggedCards.length} real-world patterns appear less often in the synthetic dataset than in the real dataset. ` +
+          `The largest shortfall is in ${topTitle} (${gapVal} percentage points lower), which is the best starting point for improving representation.`;
+      } else if (data.key_takeaway) {
+        takeawayEl.textContent = data.key_takeaway;
       }
     }
-    if (viz.real_vs_synthetic) {
-      renderLrcRealVsSynthBarChart("lrcChartRealVsSynthCanvas", viz.real_vs_synthetic);
-    }
-    if (viz.distribution_by_category) {
-      renderLrcCategoryDonutChart("lrcChartCategoryCanvas", viz.distribution_by_category);
-    }
-
-    // 4. Update Key Takeaway
-    const takeawayEl = document.getElementById("lrcKeyTakeawayText");
-    if (takeawayEl && data.key_takeaway) {
-      takeawayEl.textContent = data.key_takeaway;
-    }
-
-    // 5. Populate Embedded Candidate Subgroups Explorer
-    if (typeof loadLocalGapsData === "function") {
-      loadLocalGapsData();
-    }
   } catch (err) {
+    if (loadSeq !== _lrcLoadSeq) return;
     console.error("Error loading Local Reality Coverage:", err);
     if (cardsContainer) {
       cardsContainer.innerHTML = `
         <div style="grid-column: 1 / -1; padding: 30px; text-align: center; color: #dc2626; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px;">
-          <strong>Error loading Local Reality Coverage:</strong> ${escapeHtml(err.message || err)}
+          <strong>Error loading Local Reality Coverage:</strong> ${err.message || err}
         </div>
       `;
     }
   }
+}
+
+function closeLrcChartDetailModal() {
+  const modal = document.getElementById("lrcChartDetailModal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  document.body.style.overflow = "";
+}
+
+function getReadableRegionRef(card) {
+  if (!card) return "the top flagged region";
+  return formatLrcRegionHeading(card).title.toLowerCase();
+}
+
+function openLrcChartDetailModal(kind) {
+  const data = State.localRealityCoverageData;
+  const modal = document.getElementById("lrcChartDetailModal");
+  const titleEl = document.getElementById("lrcChartModalTitle");
+  const subEl = document.getElementById("lrcChartModalSub");
+  const bodyEl = document.getElementById("lrcChartModalBody");
+  if (!data || !modal || !titleEl || !subEl || !bodyEl) return;
+
+  const cards = Array.isArray(data.flagged_cards) ? data.flagged_cards : [];
+  const top = cards[0] || null;
+  const isGap = kind === "gap";
+  const topRef = getReadableRegionRef(top);
+
+  if (!isGap) {
+    titleEl.textContent = "Real vs. Synthetic Representation";
+    subEl.textContent = "Quick summary of this comparison";
+
+    const takeaway = top
+      ? `The largest difference appears in ${topRef}, which occurs in ${top.real_pct}% of real records versus ${top.synth_pct}% of synthetic records.`
+      : "No flagged regions showed lower representation in the synthetic dataset.";
+
+    bodyEl.innerHTML = `
+      <div class="gfi-pin-box">
+        <div class="gfi-pin-label">What the graph shows</div>
+        <div class="gfi-pin-value" style="font-weight:500;">It compares how frequently each flagged region appears in the real dataset versus the synthetic dataset.</div>
+      </div>
+      <div class="gfi-pin-box" style="border-color:#edd09a; background:#fffcf5;">
+        <div class="gfi-pin-label" style="color:#8a4e0c;">Main takeaway</div>
+        <div class="gfi-pin-value" style="font-weight:500;">${escapeHtml(takeaway)}</div>
+      </div>
+      <div class="gfi-pin-box" style="background:#f8f6f1;">
+        <div class="gfi-pin-label">What this means</div>
+        <div class="gfi-pin-value" style="font-weight:500;">These real-world patterns appear less often than expected in the synthetic data, which can weaken how well it reflects the original dataset.</div>
+      </div>
+    `;
+  } else {
+    titleEl.textContent = "Representation Gap by Region";
+    subEl.textContent = "Quick summary of the observed gap";
+
+    const gapVal = top ? (top.diff_pts ?? top.fewer_per_100) : null;
+    const takeaway = top
+      ? `The largest gap is in ${topRef}, appearing ${gapVal} percentage points lower in the synthetic data.`
+      : "No meaningful representation gaps were flagged across the examined regions.";
+
+    bodyEl.innerHTML = `
+      <div class="gfi-pin-box">
+        <div class="gfi-pin-label">What this graph shows</div>
+        <div class="gfi-pin-value" style="font-weight:500;">It shows how much less often each flagged region appears in the synthetic dataset compared with the real dataset.</div>
+      </div>
+      <div class="gfi-pin-box" style="border-color:#edd09a; background:#fffcf5;">
+        <div class="gfi-pin-label" style="color:#8a4e0c;">Main takeaway</div>
+        <div class="gfi-pin-value" style="font-weight:500;">${escapeHtml(takeaway)}</div>
+      </div>
+      <div class="gfi-pin-box" style="background:#f8f6f1;">
+        <div class="gfi-pin-label">What this means</div>
+        <div class="gfi-pin-value" style="font-weight:500;">The synthetic dataset is not reproducing these real-world groups at their original frequency, with the biggest shortfall at the top of the chart.</div>
+      </div>
+    `;
+  }
+
+  modal.classList.remove("hidden");
+  document.body.style.overflow = "hidden";
 }
 
 export function openLrcGroupDetailModal(card) {
@@ -4763,8 +5625,69 @@ export function openLrcGroupDetailModal(card) {
 }
 
 // =============================================================================
-// MODULE 3: AUTHENTICITY GAP QUANTIFICATION CONTROLLER
+// MODULE 3: AUTHENTICITY GAPS CONTROLLER (Purpose-Driven Redesign)
 // =============================================================================
+
+let _agqLoadSeq = 0;
+let _agqLoadedSessionId = null;
+
+function cleanAgqFeatureName(raw) {
+  return String(raw || "Finding").replace(/\s*&\s*/g, " & ").replace(/\s+/g, " ").trim();
+}
+
+function formatAgqDiffShort(finding) {
+  if (!finding) return "—";
+  const diffRaw = String(finding.difference_and_units || finding.diff_display || "").trim();
+  // Clean singular grammar for rule violations
+  if (/^1 violations?\b/i.test(diffRaw)) {
+    return diffRaw.replace(/^1 violations\b/i, "1 violation").replace(/\s*\(0\.0%\)/, "");
+  }
+  // If real and synth percentages exist, show clean pp difference honestly
+  const rPct = String(finding.real_measurement || "").match(/^(-?\d+(?:\.\d+)?)%$/);
+  const sPct = String(finding.synthetic_measurement || "").match(/^(-?\d+(?:\.\d+)?)%$/);
+  if (rPct && sPct) {
+    const delta = Number(sPct[1]) - Number(rPct[1]);
+    const sign = delta > 0 ? "+" : "−";
+    return `${sign}${Math.abs(delta).toFixed(1)} pp`;
+  }
+  // If backend provides "0.71 vs 0.05 (-0.66)", extract the clean delta "−0.66"
+  const parenDelta = diffRaw.match(/\(([+-]?\d+(?:\.\d+)?(?:\s+[a-z]+)?)\)/i);
+  if (parenDelta) {
+    return parenDelta[1].replace(/^-/, "−");
+  }
+  return diffRaw || "—";
+}
+
+function formatAgqValue(val, isViolationSynth = false) {
+  const s = String(val ?? "—").trim();
+  if (!s) return "—";
+  if (isViolationSynth && /^\d+$/.test(s)) {
+    return `${s} violation${s === "1" ? "" : "s"}`;
+  }
+  return s;
+}
+
+function getAgqEvidenceBadgeMeta(status) {
+  const st = String(status || "").toLowerCase();
+  if (st === "supported") return { label: "Supported", cls: "good" };
+  if (st.includes("exploratory") || st.includes("review")) return { label: "Needs Review", cls: "warn" };
+  return { label: status || "Review", cls: "neutral" };
+}
+
+function getAgqPriorityBadgeMeta(priority) {
+  const p = String(priority || "").toLowerCase();
+  if (p === "high") return { label: "High priority", cls: "alert" };
+  if (p === "medium") return { label: "Medium priority", cls: "warn" };
+  if (p === "low") return { label: "Low priority", cls: "neutral" };
+  return { label: priority || "Standard", cls: "neutral" };
+}
+
+function closeAgqFindingModal() {
+  const modalBackdrop = document.getElementById("agqModalBackdrop");
+  if (!modalBackdrop) return;
+  modalBackdrop.style.display = "none";
+  document.body.style.overflow = "";
+}
 
 export function initAuthenticityGapQuantification() {
   const datasetSelect = document.getElementById("agqDatasetSelect");
@@ -4774,81 +5697,113 @@ export function initAuthenticityGapQuantification() {
     });
   }
 
-  const findingSelect = document.getElementById("agqFindingSelect");
-  if (findingSelect) {
-    findingSelect.addEventListener("change", (e) => {
-      const findingId = e.target.value;
-      const findings = State.authenticityGapData?.findings || [];
-      const selected = findings.find(f => f.id === findingId) || findings[0];
-      if (selected) {
-        renderAgqDetailedView(selected);
+  const toggleMoreBtn = document.getElementById("btnAgqToggleMore");
+  const extraList = document.getElementById("agqExtraFindingsList");
+  const toggleArrow = document.getElementById("agqToggleMoreArrow");
+  if (toggleMoreBtn && extraList) {
+    toggleMoreBtn.addEventListener("click", () => {
+      const expanded = toggleMoreBtn.getAttribute("aria-expanded") === "true";
+      const nextExpanded = !expanded;
+      toggleMoreBtn.setAttribute("aria-expanded", String(nextExpanded));
+      extraList.hidden = !nextExpanded;
+      if (toggleArrow) toggleArrow.innerHTML = nextExpanded ? "&#9652;" : "&#9662;";
+      const lbl = document.getElementById("agqToggleMoreLabel");
+      if (lbl) {
+        const count = extraList.children.length;
+        lbl.textContent = nextExpanded
+          ? `Hide additional findings (${count})`
+          : `Show ${count} additional finding${count === 1 ? "" : "s"}`;
       }
     });
   }
 
   const modalBackdrop = document.getElementById("agqModalBackdrop");
   const modalClose = document.getElementById("agqModalClose");
-  if (modalClose && modalBackdrop) {
-    modalClose.addEventListener("click", () => {
-      modalBackdrop.style.display = "none";
-    });
+  if (modalClose) {
+    modalClose.addEventListener("click", closeAgqFindingModal);
   }
-
   if (modalBackdrop) {
     modalBackdrop.addEventListener("click", (e) => {
-      if (e.target === modalBackdrop) {
-        modalBackdrop.style.display = "none";
-      }
+      if (e.target === modalBackdrop) closeAgqFindingModal();
     });
   }
-
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && modalBackdrop && modalBackdrop.style.display === "flex") {
-      modalBackdrop.style.display = "none";
+      closeAgqFindingModal();
     }
   });
+}
 
-  const btnViewAll = document.getElementById("btnAgqViewAllFindings");
-  if (btnViewAll) {
-    btnViewAll.addEventListener("click", () => {
-      const table = document.getElementById("agqTable");
-      if (table) table.scrollIntoView({ behavior: "smooth" });
-    });
-  }
+const AGQ_CATEGORY_META = {
+  "Changed relationships": {
+    label: "Altered relationships",
+    sub: "Links between variables differ",
+    title: "Links between variables weakened or shifted",
+    why: "When paired variables stop moving together as in the real data, models trained on synthetic records can miss key interactions.",
+    unitHint: "association",
+  },
+  "Groups less represented": {
+    label: "Underrepresented groups",
+    sub: "Real populations appear less often",
+    title: "Real-world groups appear less often",
+    why: "Groups underrepresented in synthetic data can lead to biased conclusions or weaker accuracy for those populations.",
+    unitHint: "of records",
+  },
+  "Data rule violations": {
+    label: "Data rule violations",
+    sub: "Expected constraints are broken",
+    title: "Expected data rules were broken",
+    why: "Invalid synthetic records violate domain expectations and can break downstream checks or pipelines.",
+    unitHint: "violations",
+  },
+  "Different feature patterns": {
+    label: "Shifted feature patterns",
+    sub: "Typical field values or spread differ",
+    title: "Individual feature patterns differ",
+    why: "Shifts in typical values or spread change how synthetic records resemble real-world distributions.",
+    unitHint: "avg",
+  },
+};
 
-  const btnDetailedAnalysis = document.getElementById("btnAgqViewDetailedAnalysis");
-  if (btnDetailedAnalysis) {
-    btnDetailedAnalysis.addEventListener("click", () => {
-      const findings = State.authenticityGapData?.findings || [];
-      if (findings.length > 0) {
-        openAgqFindingModal(findings[0]);
-      }
-    });
+function formatAgqHumanValue(val, catKey, isSynth = false) {
+  const s = String(val ?? "—").trim();
+  if (!s) return "—";
+  if (catKey === "Data rule violations") {
+    if (isSynth && /^\d+$/.test(s)) return `${s} violation${s === "1" ? "" : "s"}`;
+    return s;
   }
+  if (catKey === "Changed relationships") {
+    return `${s} link`;
+  }
+  if (catKey === "Groups less represented" && /%$/.test(s)) {
+    return `${s} of records`;
+  }
+  return s;
+}
 
-  const breadcrumbHome = document.getElementById("agqBreadcrumbHome");
-  if (breadcrumbHome) {
-    breadcrumbHome.addEventListener("click", (e) => {
-      e.preventDefault();
-      switchTab("new-audit");
-    });
+function formatAgqHumanDelta(finding) {
+  const catKey = String(finding?.gap_category || "");
+  const diffRaw = formatAgqDiffShort(finding);
+  if (catKey === "Changed relationships" && /^[−+-]?\d/.test(diffRaw)) {
+    return diffRaw.startsWith("−") ? `${diffRaw} weaker` : (diffRaw.startsWith("+") ? `${diffRaw} shift` : diffRaw);
   }
-
-  const btnExport = document.getElementById("btnAgqExportReport");
-  if (btnExport) {
-    btnExport.addEventListener("click", () => {
-      window.print();
-    });
+  if (catKey === "Groups less represented" && /pp$/i.test(diffRaw)) {
+    return `${diffRaw} lower`;
   }
+  if (catKey === "Different feature patterns" && /^[−+-]\d/.test(diffRaw)) {
+    return `${diffRaw} shift`;
+  }
+  return diffRaw;
 }
 
 export async function loadAuthenticityGapDashboard(sessionId = "benchmark") {
+  const loadSeq = ++_agqLoadSeq;
   const selectSession = document.getElementById("agqDatasetSelect");
   if (selectSession) {
     selectSession.innerHTML = "";
     const bOpt = document.createElement("option");
     bOpt.value = "benchmark";
-    bOpt.textContent = "Bank Marketing (bank-full)";
+    bOpt.textContent = "Bank Marketing Benchmark";
     if (sessionId === "benchmark") bOpt.selected = true;
     selectSession.appendChild(bOpt);
 
@@ -4865,346 +5820,426 @@ export async function loadAuthenticityGapDashboard(sessionId = "benchmark") {
     });
   }
 
+  const topList = document.getElementById("agqTopFindingsList");
+  if (topList) {
+    topList.innerHTML = `<div class="agq-rd-empty">Loading authenticity gaps&hellip;</div>`;
+  }
+
   try {
     const data = await API.getAuthenticityGapSummary(sessionId);
+    if (loadSeq !== _agqLoadSeq) return;
     if (!data || data.error) {
-      throw new Error(data?.message || data?.error || "Failed to load Authenticity Gap Quantification data.");
+      throw new Error(data?.message || data?.error || "Failed to load Authenticity Gaps.");
     }
+    _agqLoadedSessionId = sessionId;
     State.authenticityGapData = data;
 
-    // Header updates
-    const runDateEl = document.getElementById("agqRunDate");
-    if (runDateEl && data.run_date) {
-      runDateEl.textContent = data.run_date;
-    }
-    const durationEl = document.getElementById("agqDurationPill");
-    if (durationEl && data.execution_duration) {
-      durationEl.textContent = `⏱ ${data.execution_duration}`;
-    }
-
-    const statusPill = document.getElementById("agqStatusPill");
-    if (statusPill) {
-      if (data.status === "pending_audit" || data.has_active_audit === false) {
-        statusPill.className = "agq-status-pill";
-        statusPill.style.background = "#eff6ff";
-        statusPill.style.color = "#1e40af";
-        statusPill.style.border = "1px solid #bfdbfe";
-        statusPill.innerHTML = `ℹ️ Pending Audit`;
-      } else {
-        statusPill.className = "agq-status-pill completed";
-        statusPill.style.background = "";
-        statusPill.style.color = "";
-        statusPill.style.border = "";
-        statusPill.innerHTML = `
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" style="display:inline-block; vertical-align:middle; margin-right:3px;"><polyline points="20 6 9 17 4 12"></polyline></svg>
-          Completed
-        `;
-      }
-    }
-
-    // SECTION 1: Audit Summary
     const summary = data.audit_summary || {};
-    const gapsCountEl = document.getElementById("agqGapsCount");
-    const supportedCountEl = document.getElementById("agqSupportedCount");
-    const reviewCountEl = document.getElementById("agqReviewCount");
-    const affectedPctEl = document.getElementById("agqAffectedPct");
-    const affectedSummaryEl = document.getElementById("agqAffectedSummary");
-
-    if (gapsCountEl) gapsCountEl.textContent = summary.gaps_identified ?? 0;
-    if (supportedCountEl) supportedCountEl.textContent = summary.supported_by_evidence ?? 0;
-    if (reviewCountEl) reviewCountEl.textContent = summary.need_further_review ?? 0;
-    if (affectedPctEl) affectedPctEl.textContent = `${summary.affected_features_pct ?? 0}%`;
-    if (affectedSummaryEl) {
-      affectedSummaryEl.textContent = `${summary.affected_features_count ?? 0} out of ${summary.total_features ?? 0} features show meaningful differences.`;
-    }
-
-    // SECTION 2: Gap Types & Distribution
+    const findings = Array.isArray(data.findings) ? data.findings : [];
     const dist = data.gap_types_distribution || {};
-    const categories = dist.categories || [];
-    const totalGapsNumEl = document.getElementById("agqDonutTotalGaps");
-    if (totalGapsNumEl) totalGapsNumEl.textContent = dist.total_gaps ?? 0;
+    const categories = Array.isArray(dist.categories) ? dist.categories : [];
+    const eqItems = Array.isArray(data.evidence_quality) ? data.evidence_quality : [];
 
-    renderAgqTypesDonutChart("agqTypesCanvas", categories, dist.total_gaps ?? 0);
+    // A. Plain-English Authenticity Verdict Summary
+    const headlineEl = document.getElementById("agqVerdictHeadline");
+    const verdictEl = document.getElementById("agqVerdictText");
+    const suppEl = document.getElementById("agqSupportedCount");
+    const revEl = document.getElementById("agqReviewCount");
+    const confirmedTotal = Number(summary.supported_by_evidence ?? 0);
+    const exploratoryTotal = Number(summary.need_further_review ?? 0);
+    if (suppEl) suppEl.textContent = formatNum(confirmedTotal);
+    if (revEl) revEl.textContent = formatNum(exploratoryTotal);
 
-    const legendList = document.getElementById("agqCategoriesLegend");
-    if (legendList) {
-      legendList.innerHTML = "";
-      categories.forEach((cat) => {
-        const item = document.createElement("div");
-        item.className = "agq-category-item";
-        item.innerHTML = `
-          <div class="agq-cat-left">
-            <span class="agq-cat-dot" style="background-color: ${escapeHtml(cat.color)};"></span>
-            <span class="agq-cat-name">${escapeHtml(cat.name)}</span>
-          </div>
-          <div class="agq-cat-right">
-            <span class="agq-cat-count">${cat.count}</span>
-            <span class="agq-cat-pct">${cat.percentage}%</span>
-          </div>
-        `;
-        legendList.appendChild(item);
-      });
-    }
-
-    // SECTION 3: Detailed View Dropdown & Selection
-    const findings = data.findings || [];
-    const findingSelect = document.getElementById("agqFindingSelect");
-    if (findingSelect) {
-      findingSelect.innerHTML = "";
-      findings.forEach((f) => {
-        const opt = document.createElement("option");
-        opt.value = f.id;
-        opt.textContent = `${f.feature_or_group} (${f.gap_category.toLowerCase()})`;
-        findingSelect.appendChild(opt);
-      });
-    }
-
-    if (findings.length > 0) {
-      renderAgqDetailedView(findings[0]);
-    }
-
-    // SECTION 4: Key Findings Table
-    const tbody = document.getElementById("agqFindingsTableBody");
-    if (tbody) {
-      tbody.innerHTML = "";
-      if (findings.length === 0) {
-        tbody.innerHTML = `
-          <tr>
-            <td colspan="6" style="text-align: center; color: #64748b; padding: 24px;">
-              No authenticity gaps identified for this dataset pair.
-            </td>
-          </tr>
-        `;
+    const themeGroups = buildAgqThemeGroups(findings, categories, summary);
+    const topThemes = themeGroups.filter((g) => g.isHighPriority || g.supportedCount > 0);
+    if (headlineEl && verdictEl) {
+      if (data.status === "pending_audit" || data.has_active_audit === false) {
+        headlineEl.textContent = "Audit has not been completed yet";
+        verdictEl.textContent = "Run the full audit to evaluate authenticity gaps between your real and synthetic datasets.";
+      } else if (findings.length === 0) {
+        headlineEl.textContent = "No major authenticity gaps detected";
+        verdictEl.textContent = "Your synthetic dataset did not show statistically meaningful differences across the checks evaluated in this module.";
       } else {
-        findings.forEach((f) => {
-          const tr = document.createElement("tr");
-          tr.className = "clickable-row";
-
-          const evBadgeClass = f.evidence_status === "Supported" ? "agq-badge-supported" : "agq-badge-review";
-          const prBadgeClass = f.priority === "High" ? "agq-badge-priority-high" : "agq-badge-priority-med";
-
-          tr.innerHTML = `
-            <td style="text-align: center;"><span class="agq-rank-badge">${escapeHtml(f.rank)}</span></td>
-            <td><strong>${escapeHtml(f.feature_or_group)}</strong></td>
-            <td><span style="color: #475569;">${escapeHtml(f.gap_category)}</span></td>
-            <td><span style="font-family: var(--font-mono, monospace); font-size: 0.76rem;">${escapeHtml(f.real_vs_synthetic_difference)}</span></td>
-            <td><span class="${evBadgeClass}">${escapeHtml(f.evidence_status)}</span></td>
-            <td><span class="${prBadgeClass}">${escapeHtml(f.priority)}</span></td>
-          `;
-
-          tr.addEventListener("click", () => {
-            openAgqFindingModal(f);
-          });
-
-          tbody.appendChild(tr);
-        });
+        const sortedCats = [...categories].filter((c) => Number(c.count || 0) > 0).sort((a, b) => Number(b.count || 0) - Number(a.count || 0));
+        const leadCatMeta = sortedCats[0] ? (AGQ_CATEGORY_META[sortedCats[0].name] || { label: sortedCats[0].name.toLowerCase() }) : null;
+        headlineEl.textContent = leadCatMeta
+          ? `${leadCatMeta.label} account for the largest share of differences`
+          : `${formatNum(summary.gaps_identified ?? findings.length)} authenticity differences identified`;
+        const focusLabels = topThemes.slice(0, 2).map((t) => t.shortLabel.toLowerCase());
+        const focusClause = focusLabels.length === 2
+          ? `Focus first on ${focusLabels[0]} and ${focusLabels[1]}.`
+          : (focusLabels.length === 1 ? `Focus first on ${focusLabels[0]}.` : "Review the findings below to assess their impact.");
+        verdictEl.textContent =
+          `Across ${formatNum(summary.total_features ?? 0)} features, ${formatNum(confirmedTotal)} differences passed statistical confirmation` +
+          (exploratoryTotal > 0 ? ` and ${formatNum(exploratoryTotal)} are smaller exploratory signals.` : `.`) +
+          ` ${focusClause}`;
       }
     }
 
-    // SECTION 5: Evidence Quality & Limitations
+    // Status strip strictly for pending or exploratory evaluation mode
+    const statusStrip = document.getElementById("agqStatusStrip");
+    if (statusStrip) {
+      if (data.status === "pending_audit" || data.has_active_audit === false) {
+        statusStrip.hidden = false;
+        statusStrip.className = "agq-rd-status-strip warn";
+        statusStrip.textContent = "Audit execution pending for this session. Run the audit to compute authenticity gaps.";
+      } else if (data.evaluation_mode === "exploratory_in_sample") {
+        statusStrip.hidden = false;
+        statusStrip.className = "agq-rd-status-strip warn";
+        statusStrip.textContent = "Exploratory in-sample mode: findings were evaluated on the same data and should be interpreted with caution.";
+      } else {
+        statusStrip.hidden = true;
+      }
+    }
+
+    // B1. Gap Categories — Crisp Native Vector DOM Horizontal Bar Chart with plain-language labels
+    renderAgqCrispCategoryChart("agqCategoryChart", categories);
+
+    const distCaption = document.getElementById("agqDistributionCaption");
+    if (distCaption) {
+      const totalGaps = Number(dist.total_gaps ?? summary.gaps_identified ?? 0);
+      const topCat = [...categories].sort((a, b) => Number(b.count || 0) - Number(a.count || 0))[0];
+      const topFriendly = topCat ? (AGQ_CATEGORY_META[topCat.name]?.label || topCat.name) : "";
+      distCaption.innerHTML = topCat && Number(topCat.count || 0) > 0
+        ? `<span>Most common issue type: <strong>${escapeHtml(topFriendly)}</strong> (${escapeHtml(topCat.count)} of ${escapeHtml(totalGaps)})</span>`
+        : `<span>${escapeHtml(totalGaps)} gaps categorized</span>`;
+    }
+
+    // B2. Evidence & Reliability (Concise & plain-English)
     const eqList = document.getElementById("agqEvidenceQualityList");
     if (eqList) {
-      const eqItems = data.evidence_quality || [];
-      eqList.innerHTML = "";
-      eqItems.forEach((item) => {
-        const row = document.createElement("div");
-        row.className = "agq-evidence-row";
-
-        let iconSvg = "";
-        let pillClass = "agq-pill-good";
-        let iconCircleClass = "good";
-
-        if (item.status === "good") {
-          iconSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
-          pillClass = "agq-pill-good";
-          iconCircleClass = "good";
-        } else if (item.status === "moderate") {
-          iconSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><line x1="5" y1="12" x2="19" y2="12"></line></svg>`;
-          pillClass = "agq-pill-moderate";
-          iconCircleClass = "moderate";
-        } else {
-          iconSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path></svg>`;
-          pillClass = "agq-pill-present";
-          iconCircleClass = "alert";
-        }
-
-        row.innerHTML = `
-          <div class="agq-evidence-left">
-            <span class="agq-evidence-icon-circle ${iconCircleClass}">
-              ${iconSvg}
-            </span>
-            <div class="agq-evidence-info">
-              <span class="agq-evidence-title">${escapeHtml(item.title)}</span>
-              <span class="agq-evidence-subtitle">${escapeHtml(item.subtitle)}</span>
+      if (eqItems.length === 0) {
+        eqList.innerHTML = `<div class="agq-rd-ev-row"><div class="agq-rd-ev-meta"><div class="agq-rd-ev-title">Evidence summary unavailable</div><div class="agq-rd-ev-desc">No reliability checks were returned for this session.</div></div></div>`;
+      } else {
+        eqList.innerHTML = eqItems.map((item) => {
+          const st = String(item.status || "").toLowerCase();
+          const pillCls = st === "good" ? "good" : (st === "moderate" ? "warn" : "alert");
+          return `
+            <div class="agq-rd-ev-row">
+              <div class="agq-rd-ev-meta">
+                <div class="agq-rd-ev-title">${escapeHtml(item.title || item.name || "Check")}</div>
+                <div class="agq-rd-ev-desc">${escapeHtml(item.subtitle || item.desc || "")}</div>
+              </div>
+              <span class="agq-rd-pill ${pillCls}">${escapeHtml(item.badge || item.status || "Info")}</span>
             </div>
-          </div>
-          <span class="${pillClass}">${escapeHtml(item.badge)}</span>
-        `;
-        eqList.appendChild(row);
-      });
+          `;
+        }).join("");
+      }
     }
 
-    // SECTION 6: Key Takeaways
-    const takeawaysList = document.getElementById("agqTakeawaysList");
-    if (takeawaysList) {
-      const takeaways = data.key_takeaways || [];
-      takeawaysList.innerHTML = "";
-      takeaways.forEach((t) => {
-        const tRow = document.createElement("div");
-        tRow.className = "agq-takeaway-row";
-        tRow.innerHTML = `
-          <div class="agq-takeaway-left">
-            <span class="agq-takeaway-icon">${t.icon || "💡"}</span>
-            <span class="agq-takeaway-text">${escapeHtml(t.text)}</span>
-          </div>
-          <span class="agq-takeaway-arrow">›</span>
-        `;
-        tRow.addEventListener("click", () => {
-          if (t.target_finding_id) {
-            const match = findings.find(f => f.id === t.target_finding_id);
-            if (match) openAgqFindingModal(match);
-          } else if (findings.length > 0) {
-            openAgqFindingModal(findings[0]);
-          }
+    const eqFoot = document.getElementById("agqEvidenceFootnote");
+    if (eqFoot) {
+      eqFoot.innerHTML = `<span><strong>Confirmed</strong> passed statistical checks; <strong>exploratory</strong> signals need caution.</span>`;
+    }
+
+    // C. Most Important Authenticity Gaps — User-Focused Issue Cards with Pinpointed View Details
+    const subEl = document.getElementById("agqTopFindingsSub");
+    if (subEl) {
+      subEl.textContent = themeGroups.length > 0
+        ? `Top issue areas behind your synthetic dataset's authenticity differences. Click View Details for key examples.`
+        : "No meaningful authenticity issues were flagged in this audit.";
+    }
+
+    if (topList) {
+      if (data.status === "pending_audit" || data.has_active_audit === false) {
+        topList.innerHTML = `<div class="agq-rd-empty" style="grid-column:1 / -1;">Run the audit to evaluate authenticity gaps for this dataset pair.</div>`;
+      } else if (themeGroups.length === 0) {
+        topList.innerHTML = `<div class="agq-rd-empty" style="grid-column:1 / -1;">No meaningful authenticity gaps were flagged for this audit.</div>`;
+      } else {
+        topList.innerHTML = "";
+        themeGroups.forEach((g) => {
+          const card = document.createElement("article");
+          card.className = `agq-rd-theme-card ${g.isHighPriority ? "is-priority" : ""}`;
+          card.innerHTML = `
+            <div class="agq-rd-theme-head">
+              <h3 class="agq-rd-theme-title">${escapeHtml(g.title)}</h3>
+              <span class="agq-rd-theme-count">${escapeHtml(g.countLabel)}</span>
+            </div>
+            <div class="agq-rd-theme-tags">
+              <span class="agq-rd-pill ${g.evCls}">${escapeHtml(g.evLabel)}</span>
+            </div>
+            <p class="agq-rd-theme-desc">${escapeHtml(g.description)}</p>
+            ${g.exampleHtml}
+            <div class="agq-rd-theme-foot">
+              ${g.whyText ? `<div class="agq-rd-theme-why"><strong>Why it matters:</strong> ${escapeHtml(g.whyText)}</div>` : `<span></span>`}
+              <button type="button" class="agq-rd-detail-btn">View Details &rarr;</button>
+            </div>
+          `;
+          card.querySelector(".agq-rd-detail-btn")?.addEventListener("click", () => openAgqThemeModal(g));
+          topList.appendChild(card);
         });
-        takeawaysList.appendChild(tRow);
-      });
+      }
     }
-
   } catch (err) {
-    console.error("Error loading Authenticity Gap Quantification:", err);
+    if (loadSeq !== _agqLoadSeq) return;
+    console.error("Error loading Authenticity Gaps:", err);
+    if (topList) {
+      topList.innerHTML = `<div class="agq-rd-empty" style="grid-column:1 / -1; background:#fef2f2; border-color:#fecaca; color:#991b1b;"><strong>Error loading Authenticity Gaps:</strong> ${escapeHtml(err.message || err)}</div>`;
+    }
   }
 }
 
-export function renderAgqDetailedView(finding) {
-  if (!finding) return;
-
-  const featureNameEl = document.getElementById("agqDetailFeatureName");
-  const gapTypeEl = document.getElementById("agqDetailGapType");
-  const realValEl = document.getElementById("agqDetailRealVal");
-  const synthValEl = document.getElementById("agqDetailSynthVal");
-  const realLabelEl = document.getElementById("agqDetailRealLabel");
-  const synthLabelEl = document.getElementById("agqDetailSynthLabel");
-  const diffValEl = document.getElementById("agqDetailDiffVal");
-  const magEl = document.getElementById("agqDetailMagnitude");
-  const summaryTextEl = document.getElementById("agqDetailSummaryText");
-  const chartTitleEl = document.getElementById("agqDetailChartTitle");
-
-  if (featureNameEl) featureNameEl.textContent = finding.feature_or_group;
-  if (gapTypeEl) gapTypeEl.textContent = finding.gap_category;
-  if (realValEl) realValEl.textContent = finding.real_measurement;
-  if (synthValEl) synthValEl.textContent = finding.synthetic_measurement;
-  if (realLabelEl) realLabelEl.textContent = finding.real_label || "Real mean";
-  if (synthLabelEl) synthLabelEl.textContent = finding.synth_label || "Synthetic mean";
-  if (diffValEl) diffValEl.textContent = finding.difference_and_units;
-  if (magEl) magEl.textContent = finding.magnitude_level || "Large";
-  if (summaryTextEl) summaryTextEl.textContent = finding.summary_text;
-  if (chartTitleEl) chartTitleEl.textContent = `${finding.feature_or_group} Distribution`;
-
-  renderAgqDetailedViewChart("agqDetailCanvas", finding);
+function humanizeAgqItemLabel(raw) {
+  const s = String(raw || "").replace(/\s*&\s*/g, " & ").replace(/\s+/g, " ").trim();
+  if (!s) return "feature";
+  // Raw technical condition expression -> reuse readable Module 2 formatter
+  if (/[:≤≥<>]|\bto\b/i.test(s)) {
+    return formatLrcRegionHeading({ name: s }).title.toLowerCase();
+  }
+  // Relationship pair "cons.price.idx & euribor3m" -> human labels
+  if (s.includes(" & ")) {
+    return s.split(" & ").map((part) => {
+      const k = part.trim().toLowerCase();
+      return LRC_FIELD_LABELS[k] || part.trim().replace(/[._]/g, " ");
+    }).join(" & ");
+  }
+  // Single column name "Emp.var.rate" -> "employment variation"
+  const lower = s.toLowerCase();
+  if (LRC_FIELD_LABELS[lower]) return LRC_FIELD_LABELS[lower];
+  return s.replace(/[._]/g, " ");
 }
 
-export function openAgqFindingModal(finding) {
+function renderAgqCrispCategoryChart(containerId, categories) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+
+  const valid = (Array.isArray(categories) ? categories : []).filter((c) => Number(c.count || 0) > 0);
+  if (valid.length === 0) {
+    container.innerHTML = `<div class="agq-rd-empty" style="padding:18px;">No gaps detected across audit categories.</div>`;
+    return;
+  }
+
+  const maxCount = Math.max(...valid.map((c) => Number(c.count || 0)), 1);
+  // Pick clean even ceiling tick (matches previous axis readability)
+  const step = maxCount <= 6 ? 1 : (maxCount <= 14 ? 2 : Math.ceil(maxCount / 5));
+  const axisMax = Math.ceil(maxCount / step) * step;
+  const ticks = [];
+  for (let v = 0; v <= axisMax; v += step) ticks.push(v);
+
+  const rowsHtml = valid.map((c) => {
+    const rawKey = c.name || c.category || "Other";
+    const meta = AGQ_CATEGORY_META[rawKey] || { label: rawKey, sub: "" };
+    const count = Number(c.count || 0);
+    const pctShare = c.percentage !== undefined ? `${c.percentage}%` : "";
+    const widthPct = Math.max(2, (count / axisMax) * 100);
+    const color = c.color || "#0e4b31";
+    const tipText = `${meta.label}: ${count} gap${count === 1 ? "" : "s"}${pctShare ? ` (${pctShare})` : ""}`;
+    return `
+      <div class="agq-rd-hbar-row" tabindex="0" aria-label="${escapeHtml(tipText)}">
+        <div class="agq-rd-hbar-label-wrap">
+          <span class="agq-rd-hbar-label">${escapeHtml(meta.label)}</span>
+          ${meta.sub ? `<span class="agq-rd-hbar-sub">${escapeHtml(meta.sub)}</span>` : ""}
+        </div>
+        <div class="agq-rd-hbar-track">
+          <div class="agq-rd-hbar-fill" style="width:${widthPct.toFixed(2)}%; background-color:${escapeHtml(color)};"></div>
+        </div>
+        <span class="agq-rd-hbar-val">${escapeHtml(count)}</span>
+        <div class="agq-rd-hbar-tip" role="tooltip">${escapeHtml(tipText)}</div>
+      </div>
+    `;
+  }).join("");
+
+  const ticksHtml = ticks.map((t) => `<span>${t}</span>`).join("");
+  container.innerHTML = `
+    <div class="agq-rd-hbar-rows">${rowsHtml}</div>
+    <div class="agq-rd-hbar-axis" aria-hidden="true">
+      <span></span>
+      <div class="agq-rd-hbar-ticks">${ticksHtml}</div>
+      <span></span>
+    </div>
+  `;
+}
+
+function buildAgqThemeGroups(findings, categories, summary = {}) {
+  const catOrder = [
+    "Data rule violations",
+    "Changed relationships",
+    "Groups less represented",
+    "Different feature patterns",
+  ];
+
+  const byCat = new Map();
+  findings.forEach((f) => {
+    const k = String(f.gap_category || "").trim();
+    if (!byCat.has(k)) byCat.set(k, []);
+    byCat.get(k).push(f);
+  });
+
+  const groups = [];
+  catOrder.forEach((key) => {
+    const meta = AGQ_CATEGORY_META[key];
+    const items = byCat.get(key) || [];
+    const catEntry = categories.find((c) => c.name === key || c.category === key);
+    const totalCount = Number(catEntry?.count ?? items.length);
+    if (totalCount === 0 && items.length === 0) return;
+
+    const supportedCount = items.filter((x) => String(x.evidence_status || "").toLowerCase() === "supported").length;
+    const reviewCount = items.length - supportedCount;
+    const hasHigh = items.some((x) => String(x.priority || "").toLowerCase() === "high");
+
+    const evLabel = supportedCount === items.length
+      ? "Statistically confirmed"
+      : (supportedCount === 0 ? "Exploratory — review with caution" : `${supportedCount} confirmed • ${reviewCount} exploratory`);
+    const evCls = supportedCount === items.length ? "good" : (supportedCount === 0 ? "warn" : "neutral");
+
+    const cleanNames = [];
+    items.forEach((it) => {
+      const nm = humanizeAgqItemLabel(it.feature_or_group || it.feature);
+      if (nm && !cleanNames.includes(nm) && cleanNames.length < 2) cleanNames.push(nm);
+    });
+
+    const lead = items[0] || null;
+    let description = "";
+    if (key === "Data rule violations") {
+      const feat = cleanNames[0] || "a dataset field";
+      const leadSynth = Number(lead?.synthetic_measurement);
+      description = leadSynth === 1
+        ? `A synthetic record breaks an expected rule for ${feat}.`
+        : `Synthetic records break expected domain rules for ${feat}.`;
+    } else if (key === "Changed relationships") {
+      description = cleanNames.length >= 2
+        ? `Paired variables move together less strongly than in the real data, led by ${cleanNames[0]} and ${cleanNames[1]}.`
+        : `Relationships between paired variables differ from the real dataset.`;
+    } else if (key === "Groups less represented") {
+      description = cleanNames.length >= 2
+        ? `Real-world groups appear less often in the synthetic data, notably ${cleanNames[0]} and ${cleanNames[1]}.`
+        : `Several real-world groups appear less often than in the real dataset.`;
+    } else {
+      const exploratoryOnly = supportedCount === 0 && reviewCount > 0;
+      const listPhrase = cleanNames.length >= 2 ? `${cleanNames[0]} and ${cleanNames[1]}` : (cleanNames[0] || "individual fields");
+      description = exploratoryOnly
+        ? `Small, exploratory shifts appear in fields such as ${listPhrase}; address confirmed issues first.`
+        : `Individual field values differ from real-world patterns, led by ${listPhrase}.`;
+    }
+
+    let exampleHtml = "";
+    if (lead) {
+      const exName = humanizeAgqItemLabel(lead.feature_or_group || lead.feature);
+      const realStr = formatAgqHumanValue(lead.real_measurement, key, false);
+      const synthStr = formatAgqHumanValue(lead.synthetic_measurement, key, true);
+      const diffStr = formatAgqHumanDelta(lead);
+      exampleHtml = `
+        <div class="agq-rd-theme-evidence">
+          <div class="agq-rd-theme-ev-head">Strongest example &mdash; ${escapeHtml(exName)}</div>
+          <div class="agq-rd-theme-ev-vals">
+            <span>Real: <strong>${escapeHtml(realStr)}</strong></span>
+            <span>Synthetic: <strong>${escapeHtml(synthStr)}</strong></span>
+            <span class="agq-rd-theme-ev-diff">${escapeHtml(diffStr)}</span>
+          </div>
+        </div>
+      `;
+    }
+
+    const omittedNote = (key === "Changed relationships" && summary.findings_truncated && Number(summary.relationship_findings_omitted || 0) > 0)
+      ? `${summary.relationship_findings_omitted} additional lower-ranked relationship pairs are not listed in this summary.`
+      : "";
+
+    groups.push({
+      key,
+      shortLabel: meta.label,
+      title: meta.title,
+      countLabel: `${totalCount} gap${totalCount === 1 ? "" : "s"}`,
+      evLabel,
+      evCls,
+      supportedCount,
+      reviewCount,
+      isHighPriority: hasHigh,
+      description,
+      exampleHtml,
+      whyText: meta.why,
+      items: items.slice(0, 3),
+      omittedNote,
+    });
+  });
+
+  return groups.sort((a, b) => Number(b.isHighPriority) - Number(a.isHighPriority));
+}
+
+export function renderAgqDetailedView() {
+  // Inline Detailed View removed in favor of the focused View Details modal.
+}
+
+function openAgqThemeModal(group) {
   const modalBackdrop = document.getElementById("agqModalBackdrop");
-  if (!modalBackdrop || !finding) return;
+  if (!modalBackdrop || !group) return;
 
-  // Header Elements
-  const rankEl = document.getElementById("agqModalRank");
   const titleEl = document.getElementById("agqModalTitle");
-  const statusEl = document.getElementById("agqModalStatus");
-  const subtitleEl = document.getElementById("agqModalSubtitle");
+  const tagsEl = document.getElementById("agqModalTags");
+  const whatEl = document.getElementById("agqModalWhatFound");
+  const exWrap = document.getElementById("agqModalExamplesWrap");
+  const exList = document.getElementById("agqModalExamplesList");
+  const evTextEl = document.getElementById("agqModalEvidenceText");
+  const caveatEl = document.getElementById("agqModalCaveatNote");
 
-  if (rankEl) rankEl.textContent = finding.rank;
-  if (titleEl) titleEl.textContent = finding.modal_title || `${finding.feature_or_group} differs between datasets`;
-  if (statusEl) {
-    statusEl.innerHTML = finding.evidence_status === "Supported"
-      ? `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="display:inline-block; vertical-align:middle; margin-right:3px;"><polyline points="20 6 9 17 4 12"></polyline></svg> Supported`
-      : `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="display:inline-block; vertical-align:middle; margin-right:3px;"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path></svg> Needs attention`;
-  }
-  if (subtitleEl) subtitleEl.textContent = finding.modal_subtitle || finding.summary_text;
-
-  // Row 1: What did we find?
-  const whatFoundEl = document.getElementById("agqModalWhatFound");
-  if (whatFoundEl) whatFoundEl.textContent = finding.what_found_text;
-
-  // Row 1: How different are the datasets?
-  const chartData = finding.chart_data || {};
-  renderAgqModalDistributionChart("agqModalDiffCanvas", chartData);
-
-  const axisLabelEl = document.getElementById("agqModalAxisLabel");
-  if (axisLabelEl) axisLabelEl.textContent = finding.axis_label || `${finding.feature_or_group} group`;
-
-  const callouts = finding.callouts || [];
-  const c1El = document.getElementById("agqModalCallout1");
-  const c2El = document.getElementById("agqModalCallout2");
-  if (c1El) {
-    if (callouts.length > 0) {
-      c1El.style.display = "flex";
-      c1El.innerHTML = `
-        <div class="agq-callout-bold">${escapeHtml(callouts[0].bold)}</div>
-        <div class="agq-callout-text">${escapeHtml(callouts[0].text)}</div>
-      `;
-    } else {
-      c1El.style.display = "none";
-    }
-  }
-  if (c2El) {
-    if (callouts.length > 1) {
-      c2El.style.display = "flex";
-      c2El.innerHTML = `
-        <div class="agq-callout-bold">${escapeHtml(callouts[1].bold)}</div>
-        <div class="agq-callout-text">${escapeHtml(callouts[1].text)}</div>
-      `;
-    } else {
-      c2El.style.display = "none";
-    }
-  }
-
-  // Row 2: How reliable is this finding?
-  const realCountEl = document.getElementById("agqModalRealCount");
-  const synthCountEl = document.getElementById("agqModalSynthCount");
-  const evStrengthEl = document.getElementById("agqModalEvidenceStrength");
-  const relExpEl = document.getElementById("agqModalReliabilityExp");
-  const baseExpEl = document.getElementById("agqModalBaselineExp");
-  const diagContentEl = document.getElementById("agqModalDiagnosticsContent");
-
-  if (realCountEl) realCountEl.textContent = formatNum(finding.real_records_count);
-  if (synthCountEl) synthCountEl.textContent = formatNum(finding.synthetic_records_count);
-  if (evStrengthEl) evStrengthEl.textContent = finding.evidence_strength || "Moderate";
-  if (relExpEl) relExpEl.textContent = finding.reliability_explanation;
-  if (baseExpEl) baseExpEl.textContent = finding.baseline_explanation;
-  if (diagContentEl) {
-    diagContentEl.innerHTML = `
-      <div><strong>Metric Definition:</strong> ${escapeHtml(finding.metric_name || "Absolute and distribution difference")}</div>
-      <div><strong>Applicable Records:</strong> Real: ${formatNum(finding.real_records_count)} | Synthetic: ${formatNum(finding.synthetic_records_count)}</div>
-      <div><strong>Observed Difference:</strong> ${escapeHtml(finding.difference_and_units)}</div>
-      <div><strong>Scientific Limitation:</strong> Statistical differences reflect empirical sample divergence and may be bounded by sample size.</div>
+  if (titleEl) titleEl.textContent = group.title;
+  if (tagsEl) {
+    tagsEl.innerHTML = `
+      <span class="agq-rd-pill neutral">${escapeHtml(group.countLabel)}</span>
+      <span class="agq-rd-pill ${group.evCls}">${escapeHtml(group.evLabel)}</span>
     `;
   }
+  if (whatEl) whatEl.textContent = `${group.description} ${group.whyText}`;
 
-  // Row 2: Why might this matter?
-  const whyMatterEl = document.getElementById("agqModalWhyMatter");
-  if (whyMatterEl) whyMatterEl.textContent = finding.why_might_matter;
+  const examples = Array.isArray(group.items) ? group.items : [];
+  if (exWrap && exList) {
+    if (examples.length === 0) {
+      exWrap.hidden = true;
+    } else {
+      exWrap.hidden = false;
+      exList.innerHTML = examples.map((f) => {
+        const nm = humanizeAgqItemLabel(f.feature_or_group || f.feature);
+        const rStr = formatAgqHumanValue(f.real_measurement, group.key, false);
+        const sStr = formatAgqHumanValue(f.synthetic_measurement, group.key, true);
+        const dStr = formatAgqHumanDelta(f);
+        return `
+          <div class="agq-rd-modal-ex-row">
+            <span class="agq-rd-modal-ex-name">${escapeHtml(nm.charAt(0).toUpperCase() + nm.slice(1))}</span>
+            <span class="agq-rd-modal-ex-vals">
+              <span>Real: <strong>${escapeHtml(rStr)}</strong></span>
+              <span>Synthetic: <strong>${escapeHtml(sStr)}</strong></span>
+              <span class="agq-rd-theme-ev-diff" style="margin-left:0;">${escapeHtml(dStr)}</span>
+            </span>
+          </div>
+        `;
+      }).join("");
+    }
+  }
 
-  // Row 3: What can you do next?
-  const nextSteps = finding.next_steps || [];
-  if (nextSteps.length >= 3) {
-    const s1Title = document.getElementById("agqStep1Title");
-    const s1Desc = document.getElementById("agqStep1Desc");
-    const s2Title = document.getElementById("agqStep2Title");
-    const s2Desc = document.getElementById("agqStep2Desc");
-    const s3Title = document.getElementById("agqStep3Title");
-    const s3Desc = document.getElementById("agqStep3Desc");
-
-    if (s1Title) s1Title.textContent = nextSteps[0].title;
-    if (s1Desc) s1Desc.textContent = nextSteps[0].desc;
-    if (s2Title) s2Title.textContent = nextSteps[1].title;
-    if (s2Desc) s2Desc.textContent = nextSteps[1].desc;
-    if (s3Title) s3Title.textContent = nextSteps[2].title;
-    if (s3Desc) s3Desc.textContent = nextSteps[2].desc;
+  if (evTextEl) {
+    if (group.supportedCount > 0 && group.reviewCount === 0) {
+      evTextEl.textContent = "All listed findings in this category passed statistical confirmation checks against the real dataset.";
+    } else if (group.supportedCount === 0) {
+      evTextEl.textContent = "These findings are exploratory signals only and should be interpreted with caution before changing your synthetic data.";
+    } else {
+      evTextEl.textContent = `${group.supportedCount} of these findings passed statistical confirmation checks, while ${group.reviewCount} remain exploratory and need caution.`;
+    }
+  }
+  if (caveatEl) {
+    caveatEl.textContent = group.omittedNote || "";
+    caveatEl.hidden = !group.omittedNote;
   }
 
   modalBackdrop.style.display = "flex";
+  document.body.style.overflow = "hidden";
+}
+
+export function openAgqFindingModal(finding) {
+  if (!finding) return;
+  const cat = String(finding.gap_category || "");
+  const meta = AGQ_CATEGORY_META[cat] || { label: cat || "Gap", title: humanizeAgqItemLabel(finding.feature_or_group || finding.feature), why: "" };
+  openAgqThemeModal({
+    key: cat,
+    title: meta.title,
+    countLabel: "1 finding",
+    evCls: String(finding.evidence_status || "").toLowerCase() === "supported" ? "good" : "warn",
+    evLabel: String(finding.evidence_status || "").toLowerCase() === "supported" ? "Statistically confirmed" : "Exploratory — review with caution",
+    description: String(finding.summary_text || "").trim(),
+    whyText: String(finding.why_might_matter || meta.why || "").trim(),
+    items: [finding],
+    supportedCount: String(finding.evidence_status || "").toLowerCase() === "supported" ? 1 : 0,
+    reviewCount: String(finding.evidence_status || "").toLowerCase() === "supported" ? 0 : 1,
+    omittedNote: "",
+  });
 }
 
 
@@ -5213,31 +6248,148 @@ export function openAgqFindingModal(finding) {
 
 export async function refreshResultsOverview(sessionId = null) {
   const sid = sessionId || State.activeSessionId || "benchmark";
+
+  // Refresh sessions list if needed so metadata reflects the exact selected audit
   try {
-    const kpis = await API.getOverviewKpis(sid);
-    const totalEl = document.getElementById("kpiDoneTotal");
-    const missingEl = document.getElementById("kpiDoneMissing");
-    const underEl = document.getElementById("kpiDoneUnder");
-    const equivEl = document.getElementById("kpiDoneEquiv");
-    if (totalEl) totalEl.textContent = (kpis.total_candidates || 0).toLocaleString();
-    if (missingEl) missingEl.textContent = (kpis.missing_count || 0).toLocaleString();
-    if (underEl) underEl.textContent = (kpis.underrepresented_count || 0).toLocaleString();
-    if (equivEl) equivEl.textContent = (kpis.equivalence_count || 0).toLocaleString();
+    if (!Array.isArray(State.sessions) || State.sessions.length === 0 || !State.sessions.some((s) => (s.id === sid || s.session_id === sid))) {
+      const sData = await API.getSessions();
+      if (sData && Array.isArray(sData.sessions)) {
+        State.sessions = sData.sessions;
+      }
+    }
+  } catch (_) {}
 
-    const resFid = document.getElementById("resModuleFidelity");
-    const resCov = document.getElementById("resModuleCoverage");
-    const resGaps = document.getElementById("resModuleGaps");
-    if (resFid) resFid.innerHTML = `✓ Compared all numeric and category columns.`;
-    if (resCov) resCov.innerHTML = `✓ Checked ${(kpis.total_candidates || 0).toLocaleString()} groups across both datasets.`;
-    if (resGaps) resGaps.innerHTML = `✓ Found <strong>${kpis.missing_count || 0}</strong> missing, <strong>${kpis.underrepresented_count || 0}</strong> low-coverage, and <strong>${kpis.equivalence_count || 0}</strong> matching groups.`;
+  const session = (State.sessions || []).find((s) => (s.id === sid || s.session_id === sid)) || null;
 
-    const dlBtn = document.getElementById("btnDownloadAuditReport");
-    if (dlBtn) {
-      dlBtn.href = `/api/reports/download/local_gap_primary_report.json?session_id=${encodeURIComponent(sid)}`;
-      dlBtn.setAttribute("download", `${sid}_report.json`);
+  // Status badge
+  const badge = document.getElementById("s5AuditStatusBadge");
+  const badgeText = document.getElementById("s5AuditStatusText");
+  const lifecycle = String(session?.lifecycle_state || session?.status || "COMPLETED").toUpperCase();
+  const isCompleted = lifecycle === "COMPLETED" || lifecycle === "DONE" || sid === "benchmark";
+  if (badge && badgeText) {
+    badge.className = `s5-status-badge ${isCompleted ? "" : "status-pending"}`;
+    badgeText.textContent = isCompleted ? "AUDIT COMPLETED" : lifecycle.replace(/_/g, " ");
+  }
+
+  // Completed On (strictly real backend timestamp)
+  const completedEl = document.getElementById("s5MetaCompleted");
+  if (completedEl) {
+    if (session?.created_at) {
+      const dt = new Date(session.created_at);
+      if (!Number.isNaN(dt.getTime())) {
+        const datePart = dt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+        const timePart = dt.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
+        completedEl.textContent = `${datePart} • ${timePart}`;
+      } else {
+        completedEl.textContent = "—";
+      }
+    } else {
+      completedEl.textContent = "—";
+    }
+  }
+
+  // Datasets Analyzed (honest row counts; never invent equal sizes)
+  const datasetsEl = document.getElementById("s5MetaDatasets");
+  if (datasetsEl) {
+    const rRows = Number(session?.real_rows || 0);
+    const sRows = Number(session?.synth_rows || 0);
+    if (rRows > 0 && sRows > 0) {
+      datasetsEl.textContent = rRows === sRows
+        ? `${rRows.toLocaleString()} rows each`
+        : `${rRows.toLocaleString()} real • ${sRows.toLocaleString()} synth`;
+    } else if (rRows > 0) {
+      datasetsEl.textContent = `${rRows.toLocaleString()} real rows`;
+    } else if (session?.real_filename || session?.synth_filename) {
+      datasetsEl.textContent = session.name || "Saved dataset pair";
+    } else {
+      datasetsEl.textContent = "—";
+    }
+  }
+
+  // Check real availability of Module 4 (Downstream Predictive Utility) for this exact session
+  let mod4Available = true;
+  let mod4Note = "Model performance using synthetic data, where applicable.";
+  try {
+    const utilRes = await API.getControlledUtility(sid);
+    const hasUtilityData = Boolean(
+      utilRes &&
+      !utilRes.error &&
+      utilRes.status !== "unavailable" &&
+      utilRes.status !== "skipped" &&
+      utilRes.status !== "ineligible"
+    );
+    if (!hasUtilityData) {
+      mod4Available = false;
+      mod4Note = "Not computed for this audit (no target column or ineligible).";
     }
   } catch (err) {
-    console.warn("Failed to refresh results overview:", err);
+    // 404 means utility results were not produced for this audit
+    if (String(err?.message || "").includes("404") || String(err?.message || "").toLowerCase().includes("not found")) {
+      mod4Available = false;
+      mod4Note = "Not computed for this audit (no target column or ineligible).";
+    }
+  }
+
+  const cardMod4 = document.getElementById("s5CardMod4");
+  const descMod4 = document.getElementById("s5DescMod4");
+  const btnMod4 = document.getElementById("btnGoModule4");
+  const btnMod4Lbl = document.getElementById("btnGoModule4Label");
+  if (cardMod4) cardMod4.classList.toggle("is-unavailable", !mod4Available);
+  if (descMod4) descMod4.textContent = mod4Note;
+  if (btnMod4) btnMod4.classList.toggle("is-secondary", !mod4Available);
+  if (btnMod4Lbl) btnMod4Lbl.textContent = mod4Available ? "View Results" : "Not Available";
+
+  // Actual Analysis Modules count
+  const modulesEl = document.getElementById("s5MetaModules");
+  if (modulesEl) {
+    const count = mod4Available ? 5 : 4;
+    modulesEl.textContent = `${count} modules`;
+  }
+}
+
+async function populatePositiveLabelSelect(sessionId, column, wrapEl, selectEl, preferredLabel = null, hintEl = null) {
+  if (!wrapEl || !selectEl) return;
+  selectEl.innerHTML = `<option value="">-- Select positive class --</option>`;
+  wrapEl.dataset.needsExplicit = "false";
+  if (!sessionId || !column) {
+    wrapEl.style.display = "none";
+    return;
+  }
+  const reqKey = `${sessionId}::${column}`;
+  wrapEl.dataset.reqKey = reqKey;
+  try {
+    const resp = await fetch(`/api/downstream-utility/target-info?session_id=${encodeURIComponent(sessionId)}&column=${encodeURIComponent(column)}`);
+    if (!resp.ok) {
+      wrapEl.style.display = "none";
+      return;
+    }
+    const info = await resp.json();
+    if (wrapEl.dataset.reqKey !== reqKey) return;
+    const classes = Array.isArray(info.classes) ? info.classes : [];
+    if (!info.is_binary || classes.length < 2) {
+      wrapEl.style.display = "none";
+      if (hintEl && info.reason) hintEl.textContent = info.reason;
+      return;
+    }
+    const chosen = (preferredLabel !== null && preferredLabel !== undefined && preferredLabel !== "" && classes.includes(String(preferredLabel)))
+      ? String(preferredLabel)
+      : (info.default_positive_label !== null && info.default_positive_label !== undefined ? String(info.default_positive_label) : "");
+    classes.forEach((cls) => {
+      const opt = document.createElement("option");
+      opt.value = cls;
+      opt.textContent = cls;
+      if (chosen !== "" && cls === chosen) opt.selected = true;
+      selectEl.appendChild(opt);
+    });
+    wrapEl.dataset.needsExplicit = (info.needs_explicit_positive_label && !chosen) ? "true" : "false";
+    wrapEl.style.display = (wrapEl.id === "mod4PositiveLabelWrap") ? "inline-flex" : "block";
+    if (hintEl) {
+      hintEl.textContent = info.needs_explicit_positive_label
+        ? `Ambiguous binary labels (${classes.join(", ")}). Please explicitly choose the positive class.`
+        : `Default positive class '${info.default_positive_label}' selected (you can change it if needed).`;
+    }
+  } catch (_) {
+    wrapEl.style.display = "none";
   }
 }
 
@@ -5319,7 +6471,7 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
     if (tbody && res) {
       if (m4RawStatus === "skipped" || m4RawStatus === "ineligible") {
         const label = m4RawStatus === "skipped" ? "Evaluation Skipped" : "Target Ineligible";
-        const detail = escapeHtml(res.reason || "Select a binary target column in Step 4 (Configure Audit) to evaluate predictive utility.");
+        const detail = escapeHtml(res.reason || "Select a binary target column to evaluate predictive utility.");
         tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #475569; padding: 18px;"><strong>${label}:</strong> ${detail}</td></tr>`;
       } else if (isFailedEval) {
         const errDetail = String(
@@ -5677,7 +6829,7 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
     }
   } catch (err) {
     if (tbody) {
-      tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #dc2626; padding: 24px;">Failed to load downstream utility data: ${escapeHtml(err.message)}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #dc2626; padding: 24px;">Failed to load downstream utility data: ${err.message}</td></tr>`;
     }
   }
 }

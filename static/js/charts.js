@@ -499,6 +499,7 @@ export function renderLrcGapByGroupChart(canvasId, chartData) {
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      animation: false,
       plugins: {
         legend: { display: false },
         tooltip: {
@@ -635,6 +636,7 @@ export function renderLrcRealVsSynthBarChart(canvasId, chartData) {
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      animation: false,
       plugins: {
         legend: {
           display: true,
@@ -863,6 +865,71 @@ export function renderLrcModalRankingChart(canvasId, rankingItems, currentRank) 
 // MODULE 3: AUTHENTICITY GAP QUANTIFICATION CHARTS
 // =============================================================================
 
+export function renderAgqCategoryBarChart(canvasId, categories) {
+  const ctx = document.getElementById(canvasId);
+  if (!ctx || !window.Chart || !Array.isArray(categories)) return;
+
+  if (State.charts.agqTypesChart) {
+    State.charts.agqTypesChart.destroy();
+  }
+
+  const valid = categories.filter((c) => Number(c.count || 0) > 0);
+  const labels = valid.length > 0 ? valid.map((c) => c.name || c.category || "Other") : ["No gaps detected"];
+  const counts = valid.length > 0 ? valid.map((c) => Number(c.count || 0)) : [0];
+  const pcts = valid.length > 0 ? valid.map((c) => Number(c.percentage ?? 0)) : [0];
+  const colors = valid.length > 0 ? valid.map((c) => c.color || "#0e4b31") : ["#d8e2dc"];
+
+  State.charts.agqTypesChart = new window.Chart(ctx, {
+    type: "bar",
+    data: {
+      labels,
+      datasets: [
+        {
+          label: "Detected gaps",
+          data: counts,
+          backgroundColor: colors,
+          borderRadius: 6,
+          barThickness: 22,
+        },
+      ],
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          enabled: valid.length > 0,
+          callbacks: {
+            label: (item) => ` ${item.raw} gap${item.raw === 1 ? "" : "s"} (${pcts[item.dataIndex]}%)`,
+          },
+        },
+      },
+      scales: {
+        x: {
+          beginAtZero: true,
+          suggestedMax: Math.max(...counts, 1) + 1,
+          grid: { color: "#ece6da" },
+          ticks: {
+            precision: 0,
+            color: "#5b6d64",
+            font: { size: 11 },
+          },
+        },
+        y: {
+          grid: { display: false },
+          ticks: {
+            color: "#1a3026",
+            font: { size: 12, weight: 600 },
+          },
+        },
+      },
+    },
+  });
+}
+
 export function renderAgqTypesDonutChart(canvasId, categories, totalGaps) {
   const ctx = document.getElementById(canvasId);
   if (!ctx || !window.Chart || !categories) return;
@@ -1010,6 +1077,7 @@ export function renderAgqModalDistributionChart(canvasId, chartData) {
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      animation: false,
       plugins: {
         legend: { display: false },
         tooltip: {
