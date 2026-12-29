@@ -2054,7 +2054,8 @@ def execute_audit_analysis(
                     elif _mod_states["predictive_performance"] == "ineligible":
                         _emit_event("module4_ineligible", f"Predictive Performance ineligible: {(utility_data or {}).get('reason') or 'Target not eligible.'}", tone="warn", module="predictive_performance")
                     elif _mod_states["predictive_performance"] == "failed":
-                        _emit_event("module4_failed", f"Predictive Performance failed: {(utility_data or {}).get('reason') or 'Evaluation failed.'}", tone="error", module="predictive_performance")
+                        _m4_err = (utility_data or {}).get("reason") or (utility_data or {}).get("message") or "Evaluation failed."
+                        _emit_event("module4_failed", f"Predictive Performance failed: {_m4_err}", tone="error", module="predictive_performance")
                     else:
                         _emit_event("module4_skipped", f"Predictive Performance skipped: {(utility_data or {}).get('reason') or ''}".strip(), tone="info", module="predictive_performance")
                 except Exception as m4_exc:
@@ -3388,7 +3389,7 @@ def start_m4_evaluation_async(
                 _ev_msg = (
                     f"Predictive Performance completed for '{target_column}' (TRTR & TSTR evaluated)."
                     if r_stat == "completed"
-                    else f"Predictive Performance {r_stat} for '{target_column}': {res.get('reason') or ''}".strip()
+                    else f"Predictive Performance {r_stat} for '{target_column}': {res.get('reason') or res.get('message') or ''}".strip()
                 )
                 prev_events.append({
                     "t": _m4_dt,

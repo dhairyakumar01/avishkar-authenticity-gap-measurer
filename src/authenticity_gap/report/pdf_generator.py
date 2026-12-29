@@ -1047,9 +1047,11 @@ class AuthentiCheckPdfGenerator:
         if self._m4["state"] == "computed":
             f1_entry = self._m4["metrics"].get("macro_f1", {})
             gap = f1_entry.get("gap")
+            tgt_name = self._m4.get("target_column")
+            tgt_clause = f" for target '{xml_escape(str(tgt_name))}'" if tgt_name else ""
             if gap is not None:
                 sentences.append(
-                    f"<b>Downstream Predictive Utility (Module 4):</b> Observed Macro F1 gap (TSTR − TRTR) is "
+                    f"<b>Downstream Predictive Utility (Module 4):</b> Observed Macro F1 gap (TSTR − TRTR){tgt_clause} is "
                     f"<b>{gap:+.4f}</b> (TRTR={_fmt_num(f1_entry.get('trtr'))}, TSTR={_fmt_num(f1_entry.get('tstr'))})."
                 )
             else:

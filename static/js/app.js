@@ -100,11 +100,16 @@ function initNavigation() {
     });
   });
 
-  // Wire shared Profile / Documentation / About modal close
+  // Wire shared Profile / Documentation / About modal close (button, backdrop, and Escape)
   const infoModal = document.getElementById("avInfoModal");
   document.getElementById("btnCloseAvInfoModal")?.addEventListener("click", () => infoModal?.classList.add("hidden"));
   infoModal?.addEventListener("click", (e) => {
     if (e.target === infoModal) infoModal.classList.add("hidden");
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && infoModal && !infoModal.classList.contains("hidden")) {
+      infoModal.classList.add("hidden");
+    }
   });
 
   // Action buttons directing to New Audit
@@ -356,7 +361,7 @@ export async function switchActiveAuditSession(sessionId) {
     loadRobustnessTab(sessionId);
   }
   const screen5 = document.getElementById("screen5Results");
-  if (screen5 && !screen5.classList.contains("hidden")) {
+  if (State.activeTab === "new-audit" && screen5 && !screen5.classList.contains("hidden")) {
     refreshResultsOverview(sessionId);
   }
 }
@@ -1048,8 +1053,9 @@ function showFileBox(boxId, nameId, file, sizeId = null) {
   const nameEl = document.getElementById(nameId);
   if (!box || !nameEl) return;
 
-  const sizeKb = (file.size / 1024).toFixed(1);
-  const sizeText = file.size > 1024 * 1024 ? `${(file.size / (1024 * 1024)).toFixed(1)} MB` : `${sizeKb} KB`;
+  const sizeText = file.size >= 1024 * 1024
+    ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
+    : (file.size >= 1024 ? `${(file.size / 1024).toFixed(1)} KB` : `${file.size} B`);
 
   nameEl.textContent = file.name;
   if (sizeId) {
@@ -2954,7 +2960,10 @@ async function hydrateStep4FromSession(sessionId) {
       State.lastAuditOutcome = "failed";
     } else if (lc === "COMPLETED" || lc === "PARTIALLY COMPLETED") {
       failureBanner?.classList.add("hidden");
-      const isPartial = _applyOutcomeBanner(st.progress, st.duration_seconds ?? null, lc);
+      const displayElapsed = (typeof st.progress?.elapsed_seconds === "number" && Number.isFinite(st.progress.elapsed_seconds))
+        ? st.progress.elapsed_seconds
+        : (st.duration_seconds ?? null);
+      const isPartial = _applyOutcomeBanner(st.progress, displayElapsed, lc);
       State.lastAuditOutcome = isPartial ? "partial" : "completed";
     }
   } catch (_) {}

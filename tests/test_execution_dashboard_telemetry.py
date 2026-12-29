@@ -300,3 +300,34 @@ def test_schema_mapping_ui_treats_numeric_compatible_as_aligned():
     app_js = Path("static/js/app.js").read_text(encoding="utf-8")
     assert app_js.count("numeric_compatible") >= 4
 
+
+def test_deep_qa_ui_and_error_message_regressions(tmp_path, monkeypatch):
+    """Guards for bugs found during second-pass live Chromium QA (BUG-QA-01..06)."""
+    html = Path("templates/index.html").read_text(encoding="utf-8")
+    assert 'id="mod4DatasetSelect" onchange=' not in html
+    assert 'id="mod5DatasetSelect" onchange=' not in html
+
+    app_js = Path("static/js/app.js").read_text(encoding="utf-8")
+    assert 'e.key === "Escape" && infoModal' in app_js
+    assert 'State.activeTab === "new-audit" && screen5' in app_js
+    assert "file.size >= 1024 ? `${(file.size / 1024).toFixed(1)} KB` : `${file.size} B`" in app_js
+
+    css = Path("static/css/workflow-steps.css").read_text(encoding="utf-8")
+    assert ".lifecycle-step:not(.active) .l-step-label" in css
+
+    # Verify M4 failure event preserves evaluator 'message' field (not generic 'Evaluation failed.')
+    app = create_app({"TESTING": True, "HISTORY_DIR": str(tmp_path)})
+    cl = app.test_client()
+    real_df, synth_df = _make_pair(120)
+    sid = _upload_pair(cl, real_df, synth_df, "m4_msg_check")["session_id"]
+
+    def fake_m4_fail(*args, **kwargs):
+        return {"status": "failed", "message": "Exact record overlap exceeded threshold (42.5%)."}
+
+    monkeypatch.setattr(services, "_run_utility_evaluation", fake_m4_fail)
+    rj = cl.post("/api/audit/run", json={"session_id": sid, "max_dimension": 1, "target_column": "flag"}).get_json()
+    assert rj["overall_status"] == "PARTIALLY COMPLETED"
+    m4_evs = [e for e in rj["progress"]["events"] if e["stage"] == "module4_failed"]
+    assert len(m4_evs) == 1
+    assert "Exact record overlap exceeded threshold (42.5%)." in m4_evs[0]["label"]
+

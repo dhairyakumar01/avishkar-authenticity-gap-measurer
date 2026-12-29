@@ -2562,6 +2562,22 @@ body.workflow-active .content-body {
   }
 }
 
+@media (max-width: 860px) {
+  #panel-new-audit .lifecycle-stepper {
+    gap: 2px;
+    overflow-x: visible;
+  }
+
+  #panel-new-audit .lifecycle-step:not(.active) .l-step-label {
+    display: none;
+  }
+
+  #panel-new-audit .l-step-connector {
+    min-width: 10px;
+    margin: 0 4px;
+  }
+}
+
 @media (max-width: 520px) {
   #panel-new-audit .l-step-label {
     font-size: 0.75rem;
