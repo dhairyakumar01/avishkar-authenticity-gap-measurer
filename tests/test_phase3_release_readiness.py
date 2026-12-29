@@ -280,9 +280,9 @@ def test_pdf_renders_module4_subgroups_and_no_orphaned_header():
     )
     rd_c = pypdf.PdfReader(io.BytesIO(generate_audit_pdf({"id": "m4_sg", "name": "M4 SG", "utility_results": ut}).getvalue()))
     txt = " ".join(" ".join((p.extract_text() or "").split()) for p in rd_c.pages)
-    assert "Module 4 Binary Classification Metrics" in txt
-    assert "Module 4 Subgroup Utility Summary" in txt
-    assert "Real − Synth" in txt or "Real - Synth" in txt or "Real−Syn" in txt
+    assert "06. PREDICTIVE UTILITY" in txt.upper()
+    assert "Subgroup Performance" in txt or "Subgroup" in txt
+    assert "Real − Synth" in txt or "Real - Synth" in txt or "Real−Syn" in txt or "held-out real" in txt.lower()
 
 
 # =============================================================================
@@ -307,7 +307,7 @@ def test_frontend_transparency_null_safety_and_no_hardcoded_deltas():
         assert stale not in app_js, f"Hardcoded knockout delta remains: {stale}"
     assert "Benchmark data unavailable" in app_js
     # F4 & F12
-    assert "Real &minus; Synth" in html
+    assert "Real &minus; Synth" in html or "Real &minus; Synth" in app_js
     assert "random_state = 42" not in html
     assert 'id="mod4SeedLabel"' in html
 

@@ -563,6 +563,12 @@ def run_audit():
     if pos_label == "":
         pos_label = None
     async_mode = bool(payload.get("async_mode", False))
+    auto_discover_raw = payload.get("auto_discover_target", False)
+    auto_discover = (
+        auto_discover_raw
+        if isinstance(auto_discover_raw, bool)
+        else str(auto_discover_raw).strip().lower() not in ("0", "false", "no")
+    )
 
     try:
         if async_mode:
@@ -574,6 +580,7 @@ def run_audit():
                 equivalence_delta=eq_delta,
                 target_column=target_col,
                 positive_label=pos_label,
+                auto_discover_target=auto_discover,
             )
             return jsonify(res), status_code
         with services.pin_session(session_id):
@@ -585,6 +592,7 @@ def run_audit():
                 equivalence_delta=eq_delta,
                 target_column=target_col,
                 positive_label=pos_label,
+                auto_discover_target=auto_discover,
             )
         return jsonify(res)
     except ValueError as e:
@@ -690,7 +698,12 @@ def controlled_utility():
     session_id = request.args.get("session_id")
     data = services.get_utility_results(session_id)
     if not data:
-        return jsonify({"error": True, "message": "Downstream utility results not found."}), 404
+        meta = services.describe_module_availability(session_id, "utility")
+        return jsonify({
+            "error": True,
+            "message": meta["reason"],
+            **meta,
+        }), 404
     return jsonify(data)
 
 
@@ -826,7 +839,12 @@ def global_fidelity_summary():
     session_id = request.args.get("session_id")
     data = services.get_global_fidelity_summary(session_id)
     if not data:
-        return jsonify({"error": True, "message": "Global fidelity data not available."}), 404
+        meta = services.describe_module_availability(session_id, "global_fidelity")
+        return jsonify({
+            "error": True,
+            "message": meta["reason"],
+            **meta,
+        }), 404
     return jsonify(data)
 
 
@@ -841,8 +859,10 @@ def data_preparation_schema():
 
 @api_bp.route("/reports/pdf", methods=["GET"])
 def download_pdf_report():
-    """Download publication-quality PDF audit report for active or specified session."""
+    """Download or inline-preview the publication-quality PDF audit report for active or specified session."""
     session_id = request.args.get("session_id") or services.get_active_session_id()
+    inline_param = str(request.args.get("inline", "")).strip().lower()
+    inline_mode = inline_param in ("1", "true", "yes")
     with services.pin_session(session_id):
         session = services.get_session(session_id)
         if not session:
@@ -854,12 +874,14 @@ def download_pdf_report():
                 return jsonify({"error": True, "message": "Failed to generate PDF report."}), 500
 
             download_name = f"authenticheck_{session['id']}_audit_report.pdf"
-            return send_file(
+            response = send_file(
                 pdf_bio,
                 mimetype="application/pdf",
-                as_attachment=True,
+                as_attachment=not inline_mode,
                 download_name=download_name,
             )
+            response.headers["Cache-Control"] = "no-store"
+            return response
         except Exception as e:
             return jsonify({"error": True, "message": f"PDF Generation Error: {str(e)}"}), 500
 

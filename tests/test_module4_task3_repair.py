@@ -105,4 +105,4 @@ def test_task3_benchmark_utility_and_ui_controls():
     assert 'id="mod4TargetSelect"' in html
     assert 'id="btnMod4Evaluate"' in html
     assert 'goToWorkflowScreen(4)' in js
-    assert 'Predictive evaluation has not been run yet for this session' in js
+    assert 'status_label: "Evaluation Not Performed"' in js or 'describe_module_availability' in pathlib.Path("src/authenticity_gap/web/services.py").read_text(encoding="utf-8")

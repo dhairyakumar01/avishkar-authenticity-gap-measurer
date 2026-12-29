@@ -24,7 +24,10 @@ export const API = {
       });
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.message || `HTTP error ${response.status}`);
+        const err = new Error(errorData.message || errorData.reason || `HTTP error ${response.status}`);
+        err.status = response.status;
+        err.data = errorData;
+        throw err;
       }
       return await response.json();
     } catch (err) {

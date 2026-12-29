@@ -170,9 +170,9 @@ def test_fin02_static_js_escapes_hf_and_module_sinks():
         'escapeHtml(v.evidence || "No specific evidence recorded.")',
         'titleEl.textContent = card.name',
         'defEl.textContent = conditionText',
-        'escapeHtml(nm.charAt(0).toUpperCase() + nm.slice(1))',
-        'escapeHtml(group.evLabel)',
-        'escapeHtml(item.title || item.name || "Check")',
+        'document.getElementById("mod4SgDrawerTitle").textContent = _mod4HumanGroupName(sg)',
+        'escapeHtml(cls.label)',
+        'escapeHtml(colName)',
         'escapeHtml(col1)} and ${escapeHtml(col2)',
     ]
     for pat in required_escaped_patterns:

@@ -96,7 +96,18 @@ def create_app(test_config: dict = None) -> Flask:
             "max_estimated_ram_mb": max_estimated_ram_mb,
         })
 
+    # Explicit SPA entry routes for real URL-based navigation and browser refresh.
+    # Backend /api/* and /static/* routes are never intercepted, and unknown paths return 404.
     @app.route("/")
+    @app.route("/home")
+    @app.route("/results")
+    @app.route("/profile")
+    @app.route("/history")
+    @app.route("/modules/global-fidelity")
+    @app.route("/modules/local-coverage")
+    @app.route("/modules/authenticity-gap")
+    @app.route("/modules/downstream-utility")
+    @app.route("/modules/robustness")
     def index():
         return render_template("index.html")
 

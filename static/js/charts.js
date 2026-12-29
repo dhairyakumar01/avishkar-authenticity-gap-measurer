@@ -72,35 +72,86 @@ export function renderUtilityChart(canvasId, utilityData) {
     State.charts.utilityChart = null;
   }
 
-  // Extract metrics strictly from real evaluation payload (no fabricated fallbacks)
-  const labels = ["Balanced Accuracy", "Macro F1", "ROC-AUC", "PR-AUC"];
+  // Extract metrics strictly from real evaluation payload (supports binary, multiclass, and regression)
+  const taskType = String((utilityData && utilityData.task_type) || "binary_classification").toLowerCase();
+  let labels = ["Balanced Accuracy", "Macro F1", "ROC-AUC", "PR-AUC"];
   let datasets = [];
 
   if (utilityData && utilityData.trtr_baseline && utilityData.tstr_synthetic) {
-    datasets = [
-      {
-        label: "Real Training (TRTR Baseline)",
-        data: [
-          _chartNum(utilityData.trtr_baseline.balanced_accuracy),
-          _chartNum(utilityData.trtr_baseline.macro_f1),
-          _chartNum(utilityData.trtr_baseline.roc_auc),
-          _chartNum(utilityData.trtr_baseline.pr_auc),
-        ],
-        backgroundColor: "#0e3e2d",
-        borderRadius: 4,
-      },
-      {
-        label: "Synthetic Training (TSTR Synthetic)",
-        data: [
-          _chartNum(utilityData.tstr_synthetic.balanced_accuracy),
-          _chartNum(utilityData.tstr_synthetic.macro_f1),
-          _chartNum(utilityData.tstr_synthetic.roc_auc),
-          _chartNum(utilityData.tstr_synthetic.pr_auc),
-        ],
-        backgroundColor: "#0f766e",
-        borderRadius: 4,
-      },
-    ];
+    if (taskType === "regression") {
+      labels = ["R² Score", "Explained Variance"];
+      datasets = [
+        {
+          label: "Real Training (TRTR Baseline)",
+          data: [
+            _chartNum(utilityData.trtr_baseline.r2),
+            _chartNum(utilityData.trtr_baseline.explained_variance),
+          ],
+          backgroundColor: "#0e3e2d",
+          borderRadius: 4,
+        },
+        {
+          label: "Synthetic Training (TSTR Synthetic)",
+          data: [
+            _chartNum(utilityData.tstr_synthetic.r2),
+            _chartNum(utilityData.tstr_synthetic.explained_variance),
+          ],
+          backgroundColor: "#89a896",
+          borderRadius: 4,
+        },
+      ];
+    } else if (taskType === "multiclass_classification") {
+      labels = ["Balanced Accuracy", "Macro F1", "Weighted F1", "Accuracy"];
+      datasets = [
+        {
+          label: "Real Training (TRTR Baseline)",
+          data: [
+            _chartNum(utilityData.trtr_baseline.balanced_accuracy),
+            _chartNum(utilityData.trtr_baseline.macro_f1),
+            _chartNum(utilityData.trtr_baseline.weighted_f1),
+            _chartNum(utilityData.trtr_baseline.accuracy),
+          ],
+          backgroundColor: "#0e3e2d",
+          borderRadius: 4,
+        },
+        {
+          label: "Synthetic Training (TSTR Synthetic)",
+          data: [
+            _chartNum(utilityData.tstr_synthetic.balanced_accuracy),
+            _chartNum(utilityData.tstr_synthetic.macro_f1),
+            _chartNum(utilityData.tstr_synthetic.weighted_f1),
+            _chartNum(utilityData.tstr_synthetic.accuracy),
+          ],
+          backgroundColor: "#89a896",
+          borderRadius: 4,
+        },
+      ];
+    } else {
+      datasets = [
+        {
+          label: "Real Training (TRTR Baseline)",
+          data: [
+            _chartNum(utilityData.trtr_baseline.balanced_accuracy),
+            _chartNum(utilityData.trtr_baseline.macro_f1),
+            _chartNum(utilityData.trtr_baseline.roc_auc),
+            _chartNum(utilityData.trtr_baseline.pr_auc),
+          ],
+          backgroundColor: "#0e3e2d",
+          borderRadius: 4,
+        },
+        {
+          label: "Synthetic Training (TSTR Synthetic)",
+          data: [
+            _chartNum(utilityData.tstr_synthetic.balanced_accuracy),
+            _chartNum(utilityData.tstr_synthetic.macro_f1),
+            _chartNum(utilityData.tstr_synthetic.roc_auc),
+            _chartNum(utilityData.tstr_synthetic.pr_auc),
+          ],
+          backgroundColor: "#89a896",
+          borderRadius: 4,
+        },
+      ];
+    }
   } else if (utilityData && utilityData.real_benchmark_trtr) {
     const bTRTR = utilityData.real_benchmark_trtr;
     const bControl = utilityData.synthetic_baseline_tstr || {};
@@ -117,19 +168,19 @@ export function renderUtilityChart(canvasId, utilityData) {
       {
         label: "Synthetic Control Baseline",
         data: [bControl.balanced_accuracy_mean, bControl.macro_f1_mean, bControl.roc_auc_mean, bControl.pr_auc_mean].map(_chartNum),
-        backgroundColor: "#0f766e",
+        backgroundColor: "#89a896",
         borderRadius: 4,
       },
       {
         label: "Synthetic 2D Knockout (Small Defect)",
         data: [b2D.balanced_accuracy_mean, b2D.macro_f1_mean, b2D.roc_auc_mean, b2D.pr_auc_mean].map(_chartNum),
-        backgroundColor: "#b45309",
+        backgroundColor: "#c28e3c",
         borderRadius: 4,
       },
       {
         label: "Synthetic 1D Knockout (Large Defect)",
         data: [b1D.balanced_accuracy_mean, b1D.macro_f1_mean, b1D.roc_auc_mean, b1D.pr_auc_mean].map(_chartNum),
-        backgroundColor: "#991b1b",
+        backgroundColor: "#a1463a",
         borderRadius: 4,
       },
     ];
@@ -149,7 +200,7 @@ export function renderUtilityChart(canvasId, utilityData) {
       c2d.textBaseline = "middle";
       const msg = (utilityData && utilityData.reason)
         ? String(utilityData.reason)
-        : "Predictive performance was not evaluated for this session. Configure a binary target column to run evaluation.";
+        : "Predictive performance evaluation is unavailable for this audit session.";
       const maxTextW = Math.max(200, ctx.width - 48);
       const words = msg.split(/\s+/);
       const lines = [];

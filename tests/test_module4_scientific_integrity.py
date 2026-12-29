@@ -263,7 +263,7 @@ def test_single_authoritative_engine_no_legacy_hgb_in_services():
     assert f"{sm['overall_synthetic_matched_macro_f1']:.4f}" in text
     assert "size-matched" in text.lower()
     assert "Review Required" in text
-    assert "LogisticRegression" in text
+    assert "LogisticRegression" in text or "Logistic Regression" in text
     assert "HistGradientBoostingClassifier" not in text
 
 
