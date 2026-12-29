@@ -149,18 +149,20 @@ pip install -r requirements.txt
 $env:PYTHONPATH = "src"
 pytest tests/ -q --ignore=tests/test_live_render.py -m "not live"
 ```
-*(Latest baseline: `516 passed, 1 failed` during Task 5 regression run, then `gap_id` contract fixed and re-verified `6 passed` in targeted rerun; full candidate run recorded in Task 11 report. Use `AVISHKAR_HISTORY_DIR` pointing to a temp directory for isolated runs.)*
+*(Latest verified release-candidate run: **`517 passed, 0 failed, 19 warnings`**. Use `AVISHKAR_HISTORY_DIR` pointing to a temp directory for isolated runs.)*
 
 ### Step 3: Reproduce Controlled Experiments
 ```powershell
+$env:PYTHONPATH = "src"
 python src/authenticity_gap/run_controlled_experiments.py
 ```
 
 ### Step 4: Launch the Flask Dashboard Locally
 ```powershell
+$env:PYTHONPATH = "src"
 python -m authenticity_gap.web.app
 ```
-*(Served at `http://127.0.0.1:5000/`.)*
+*(Alternatively, run `python wsgi.py` or `gunicorn wsgi:app` which add `src/` automatically. Served at `http://127.0.0.1:5000/`.)*
 
 ---
 
