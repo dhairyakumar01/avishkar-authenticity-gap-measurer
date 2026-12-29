@@ -3,8 +3,14 @@
 [![Python: 3.11](https://img.shields.io/badge/python-3.11-blue.svg)]()
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)]()
 [![Framework: Flask](https://img.shields.io/badge/UI-Flask-lightgrey.svg)]()
+[![Live Demo](https://img.shields.io/badge/demo-Render-0e3e2d.svg)](https://avishkar-authenticity-gap-measurer.onrender.com)
 
-> **Avishkar Research Project**: A statistically grounded auditing and evaluation system that discovers, quantifies, and visualizes local representation gaps in tabular synthetic data.
+> **Avishkar Research Project**: A statistically grounded auditing and evaluation platform that discovers, quantifies, and visualizes local representation gaps, global fidelity shifts, authenticity discrepancies, and downstream predictive utility in tabular synthetic data.
+>
+> - **Live Production URL:** https://avishkar-authenticity-gap-measurer.onrender.com *(Render Free Tier; may briefly cold-start after inactivity)*
+> - **GitHub Repository:** https://github.com/dhairyakumar01/avishkar-authenticity-gap-measurer
+> - **Accepted Release Commit (`main`):** `5c868a2808bbc0c177ebacde9cd96f0597324347` (**READY WITH DOCUMENTED LIMITATIONS**)
+> - **Research-Only Benchmark Branch:** `research/scientific-validation-benchmark` (`0e2a9186097ec57bcf85d2f22bc09f179256c508`, intentionally kept separate from production `main`)
 
 ---
 
@@ -31,16 +37,32 @@ The **Synthetic-Data Authenticity Gap Measurer** answers:
 
 The system is organized into modular, test-covered components:
 
+### Technology Stack
+- **Backend & Analytics:** Python 3.11, Flask, Gunicorn, NumPy, pandas (`<3.0`), SciPy, scikit-learn, openpyxl, xlrd, requests, SDV (offline generation & tests)
+- **Reporting:** ReportLab (formal 8-page A4 portrait PDF generation) and pypdf (PDF verification)
+- **Frontend:** HTML5, modular CSS (`redesign.css`, `gfi-redesign.css`, `agq-redesign.css`, `workflow-steps.css`), Vanilla ES6 JavaScript (`app.js`, `api.js`, `charts.js`, `gfi-enhancements.js`)
+- **Deployment:** Docker (`python:3.11-slim`) on Render Free Tier (`512 MB` RAM, `--workers 1 --threads 4 --timeout 180`)
+
+### Web Application Modules (M1–M5) & SPA Routes
+- **Module 1 — Global Statistical Fidelity (`/modules/global-fidelity`):** Evaluates aggregate similarity via `GFI = 100 × [1 − 0.4·W_norm − 0.3·TVD − 0.3·AssocErr]`, where `AssocErr = 0.5·CorrErr_F + 0.5·CatAssocErr` (numeric Frobenius normalized by `2·√valid_pairs` blended with mean `|Δ Cramér's V|`). Missingness shifts, domain-rule violations, and worst-case column shifts are surfaced separately and never masked by GFI.
+- **Module 2 — Local Reality Coverage (`/modules/local-coverage`):** Disjoint 50/50 discovery/confirmation split (when `N_real >= max(100, 2 × max(min_support, 20))`), adaptive subgroup mining budget (max 6,000 candidates; pair cardinality ≤ 50), Newcombe/Wilson 95% score CIs, Benjamini–Hochberg/Benjamini–Yekutieli FDR (`q = 0.05`), and TOST equivalence screening. **Zero synthetic count (`n_synth == 0`) or extreme relative shifts (`RR ≤ 0.25` or `RR ≥ 4.00`) are never classified as `statistically_supported_equivalence`.**
+- **Module 3 — Authenticity Gap Quantification (`/modules/authenticity-gap`):** Synthesizes underrepresented groups, shifted numeric patterns, altered pairwise relationships (studentized bootstrap below `N = 2,000`; asymptotic influence-function sandwich z-test at `min(nr, ns) >= 2,000` or `max > 10,000 and min >= 500`), and data-rule violations with explicit `Supported` vs `Exploratory` labeling.
+- **Module 4 — Downstream Predictive Utility (`/modules/downstream-utility`):** Authoritative `Module4Evaluator` (`TRTR` vs `TSTR`, `RandomForest` / `LogisticRegression`) with Step 4 **Auto-detect** (`target_discovery.py`, opt-in via UI or `auto_discover_target: true`), explicit **Skip**, or manual binary target + `positive_label` selection. When training sizes differ, **`size_matched_comparison` is promoted as the headline comparison** alongside retained `unadjusted_comparison`, single-split uncertainty disclaimer, and provenance overlap/leakage checks.
+- **Module 5 — Formal PDF Audit Report & Export (`/modules/robustness`):** Live embedded **8-page A4 portrait technical evaluation PDF** containing dataset metadata (`Audit Name`, dimensions, domain), charts, tables, critical-defect / reference-anomaly / exploratory / provenance warnings, and methodological limitations.
+- **Profile & Audit History (`/profile`, `/history`):** Dedicated local-workspace project list backed by `/api/audit/sessions` with reverse-chronological ordering, HTML-escaped metadata, honest status badges (`Completed`, `Partially Completed`, `Incomplete`, `Failed`), and isolated session reopening.
+
 ```
 src/authenticity_gap/
 ├── __init__.py                     # Clean package exports
 ├── data_preparation.py             # Module A: Loading, profiling, literal 'unknown', schema compatibility
 ├── synthetic_generation.py         # Module B: 80/20 train/holdout split, SDV Gaussian Copula fitting & sampling
-├── global_fidelity.py              # Module C: Marginal Wasserstein/TVD, correlation matrix shifts, sentinels
-├── local_gap.py                    # Module D: Candidate mining, parallel inference, TOST, BH/BY FDR
+├── global_fidelity.py              # Module 1: Marginal Wasserstein/TVD, AssocErr, critical defects, sentinels
+├── local_gap.py                    # Module 2: Candidate mining, parallel inference, TOST, BH/BY FDR
+├── gap_quantification.py           # Module 3: Studentized bootstrap / large-N IF correlation test & findings
 ├── pdays_experiment.py             # Controlled Experiment: Two-part semi-continuous sentinel analysis
-├── module4/                        # Authoritative Module 4 downstream utility engine (RandomForest / LogisticRegression)
-├── report/                         # Module 5 evidence-based PDF audit report generator (ReportLab)
+├── module4/                        # Module 4: Module4Evaluator, provenance, and target_discovery.py
+├── report/                         # Module 5: Formal 8-page A4 ReportLab PDF generator
+├── web/                            # Flask app, routes, async audit services, validation & HF services
 └── run_controlled_experiments.py   # Automated reproducible evaluation & validation benchmark
 ```
 
@@ -146,10 +168,10 @@ pip install -r requirements.txt
 
 ### Step 2: Run the Test Suite (Offline)
 ```powershell
-$env:PYTHONPATH = "src"
-pytest tests/ -q --ignore=tests/test_live_render.py -m "not live"
+$env:PYTHONPATH = ".;src"
+.\.venv\Scripts\python.exe -m pytest -m "not live_render" -q
 ```
-*(Latest verified release-candidate run: **`517 passed, 0 failed, 19 warnings`**. Use `AVISHKAR_HISTORY_DIR` pointing to a temp directory for isolated runs.)*
+*(Latest verified release run on `5c868a2`: **`562 passed, 1 skipped, 16 warnings`**; zero failures. Pytest isolates session outputs automatically via temporary directories and does not touch `data/history/`.)*
 
 ### Step 3: Reproduce Controlled Experiments
 ```powershell
@@ -159,10 +181,29 @@ python src/authenticity_gap/run_controlled_experiments.py
 
 ### Step 4: Launch the Flask Dashboard Locally
 ```powershell
-$env:PYTHONPATH = "src"
+$env:PYTHONPATH = ".;src"
 python -m authenticity_gap.web.app
 ```
 *(Alternatively, run `python wsgi.py` or `gunicorn wsgi:app` which add `src/` automatically. Served at `http://127.0.0.1:5000/`.)*
+
+### Step 5: Perform a Complete Audit & Download the PDF Report
+1. Open `/` (`#screen1Domain`), choose the dataset domain, and click **Continue**.
+2. Upload your **Real Reference** and **Synthetic** datasets (`.csv`, `.xls`, or `.xlsx`, up to **25 MB per file / 50 MB combined**).
+3. Click **Validate Datasets** to run profiling, delimiter/header checks, duplicate-header blocking, sentinel detection, and schema alignment. Resolve any blockers before proceeding.
+4. In **Step 4 — Run Analysis**, choose one target option:
+   - **Auto-detect automatically (Recommended):** passes `auto_discover_target: true` to discover and evaluate an eligible outcome.
+   - **Skip predictive performance comparison:** skips Module 4 (`target_column: null`, `auto_discover_target: false`).
+   - **Explicit column:** select a binary target and (if labels are ambiguous, e.g., `<=50K` / `>50K`) choose the **Positive Class**.
+5. Click **Start Analysis** and follow the live execution timeline and timestamped Activity Feed (async polling avoids edge-proxy 502 timeouts).
+6. Inspect results across **Modules 1–4**, reopen past audits from **Profile**, and open **Module 5** to preview or download the **formal 8-page A4 PDF report** (`/api/reports/pdf?session_id=<id>`). Always read the PDF's **Evaluation Summary**, **Critical Defect / Reference-Anomaly / Exploratory / Provenance** boxes, **size-matched M4 notes**, and **Page 8 Methodological Limitations** together — never rely on GFI alone.
+
+### Dataset Input Requirements, Supported vs. Unsupported Workloads & Memory Guard
+- **Supported formats:** UTF-8/Latin-1 `.csv` (comma, semicolon, tab auto-detected), `.xls`, and `.xlsx` with unique column headers and non-empty tabular rows.
+- **Upload & admission caps (Render Free Tier defaults):** **25 MB per file**, **50 MB combined upload**, and **180 MB estimated in-memory DataFrame RAM** (`df_real.memory_usage(deep=True).sum() + df_synth.memory_usage(deep=True).sum()`).
+- **Why the `180 MB` memory admission guard exists:** Render Free Tier enforces a hard **512 MB** container RAM limit. Empirically, `diabetic_data.csv` (`18.27 MB`, `101,766 × 50`) + `diabetic_data_synthetic.csv` (`18.32 MB`, `101,766 × 50`) expand to **`445.35 MB`** as pandas `object` strings (`37` low-cardinality string columns = `95.4%` of `real_df` RAM). Even with experimental `category` compression, peak RSS reaches **`405.9 MB` during M2/M3** *before* Gunicorn overhead, 2D subgroup mining, and M4 `OneHotEncoder`/`RandomForest` — which would OOM-kill a `512 MB` container. Returning a clean **`HTTP 400`** prevents silent `HTTP 502` crashes.
+- **Supported workloads on Render Free Tier:** Small-to-medium CSV/Excel pairs (e.g., `student-por.csv` `649×33` in `~8.5s`, `bank-additional-full.csv` 10k split `5k vs 5k × 21` in `~8.4s`, Adult Census, Bank Marketing benchmark).
+- **Unsupported on Render Free Tier:** `100k+ × 50` string-heavy datasets exceeding `180 MB` `deep=True` RAM, files > `25 MB` each / `50 MB` combined, duplicate-header CSVs, or raw Excel files with unpromoted banner rows.
+- **Running larger datasets safely:** Subsample to `~20k–25k` rows per file, run locally with `$env:AVISHKAR_MAX_ESTIMATED_RAM_MB="600"`, or deploy on a `≥ 1–2 GB` RAM plan.
 
 ---
 
@@ -187,17 +228,27 @@ python -m authenticity_gap.web.app
 
 ## 8. Implemented Functionality vs. Future Work
 
-**Implemented in this release candidate:**
-- Upload, validation (14+ checks including duplicate headers, `?` sentinel detection/normalization, Excel banner rows, schema mismatch), and harmonization for CSV / XLS / XLSX pairs (subject to `15 MB` per-file / `24 MB` total caps).
-- Modules 1–4 web analytics (Global Fidelity, Local Reality Coverage with 50/50 discovery/confirmation split, Authenticity Gap Quantification, Downstream Predictive Utility for binary classification with explicit `positive_label` selector and `*_binned` subgroup resolution).
-- Audit History with separated formal inferential vs descriptive KPI pills, persistent local disk storage via `AVISHKAR_HISTORY_DIR`, PDF report download (`/api/reports/pdf`), and Module 2–3 JSON export (`/api/reports/download/local_gap_primary_report.json`).
+**Implemented in this release (`5c868a2`):**
+- Upload, validation (14+ checks including duplicate headers, `?` sentinel detection/normalization, Excel banner rows, schema mismatch), and harmonization for CSV / XLS / XLSX pairs (subject to **`25 MB` per-file / `50 MB` total / `180 MB` estimated RAM** guards).
+- Modules 1–4 web analytics (Global Fidelity with `AssocErr`, Local Reality Coverage with 50/50 discovery/confirmation split and zero-synth/extreme-RR equivalence guards, Authenticity Gap Quantification with large-`N` IF correlation test, and Downstream Predictive Utility with `target_discovery.py` opt-in binary/multiclass/regression discovery, explicit `positive_label` selector, and size-matched TRTR/TSTR headline).
+- Module 5 formal **8-page A4 portrait PDF report** with live inline preview (`/api/reports/pdf?session_id=<id>&inline=1`) and download, plus **Profile & Audit History** (`/profile`, `/history`) with XSS-escaped metadata, separated KPIs, and persistent local disk storage via `AVISHKAR_HISTORY_DIR`.
+- Async audit & M4 evaluation polling with live progress timeline and timestamped Activity Feed.
 - Offline SDV Gaussian Copula generation module (`src/authenticity_gap/synthetic_generation.py`).
 
 **Not implemented (future work):**
 - In-browser SDV synthetic-data generation endpoint/UI (web app audits uploaded real + synthetic pairs only).
-- Multiclass classification and regression support in Module 4 (currently returns explicit `Ineligible` notice).
-- Markdown report web download route and unified M1–M4 combined JSON export.
+- Within-subgroup conditional correlation testing (for local relationship flips when global correlation is preserved).
+- Formal differential privacy / membership-inference / DCR privacy auditing.
+- Multi-seed cross-validation confidence intervals inside live production Module 4.
 - Durable external object/database storage for free-tier cloud deployments.
+
+**Separate Research-Only Benchmark Branch:**
+- Branch **`research/scientific-validation-benchmark`** (`0e2a9186097ec57bcf85d2f22bc09f179256c508`) contains standalone offline Monte Carlo scenarios S0–S7, M3 large-`N` null calibration (`N = 500..30,000`), CSV/JSON outputs, SVG plots, and `AVISHKAR_SCIENTIFIC_VALIDATION_BENCHMARK_REPORT.md`. It is **intentionally not merged into production `main`** and does not alter runtime behavior. Reproduce with:
+  ```powershell
+  git checkout research/scientific-validation-benchmark
+  $env:PYTHONPATH = ".;src"
+  .\.venv\Scripts\python.exe -m research.scientific_validation.runner_cli
+  ```
 
 ---
 
@@ -207,19 +258,22 @@ The active web application is **Flask** (`wsgi:app`), served in production via *
 
 ### Deployment Artifacts
 - `Dockerfile` & `.dockerignore` — Python 3.11-slim container running `gunicorn wsgi:app --workers 1 --threads 4 --timeout 180`
-- `render.yaml` — One-click Render Blueprint (`healthCheckPath: /api/health`, `AVISHKAR_MAX_UPLOAD_MB=15`, `AVISHKAR_MAX_TOTAL_UPLOAD_MB=24`, `AVISHKAR_MAX_ESTIMATED_RAM_MB=180`, `AVISHKAR_MAX_LOADED_SESSIONS=1`)
+- `render.yaml` — One-click Render Blueprint (`healthCheckPath: /api/health`, `AVISHKAR_MAX_UPLOAD_MB=25`, `AVISHKAR_MAX_TOTAL_UPLOAD_MB=50`, `AVISHKAR_MAX_ESTIMATED_RAM_MB=180`, `AVISHKAR_MAX_LOADED_SESSIONS=1`, `PYTHONPATH=/app/src`)
 - `Procfile` — Native Python PaaS command (`web: gunicorn wsgi:app ...`)
 - `wsgi.py` — Production WSGI entrypoint with safe upload limits and JSON `413` error handling
 
-### Environment Variables
-| Variable | Default | Purpose |
-| :--- | :---: | :--- |
-| `AVISHKAR_ENV` | *(empty)* | Set to `production` to disable template auto-reload and enable static caching. |
-| `AVISHKAR_HISTORY_DIR` | `data/history` | Directory for persisted audit sessions (set before importing `authenticity_gap` for isolated runs/tests). |
-| `AVISHKAR_MAX_UPLOAD_MB` | `15` | Per-file upload size limit enforced by both frontend and backend. |
-| `AVISHKAR_MAX_TOTAL_UPLOAD_MB` | `24` | Combined payload cap across real + synthetic files. |
-| `AVISHKAR_MAX_ESTIMATED_RAM_MB` | `180` | Estimated DataFrame memory admission guard before ingestion. |
-| `AVISHKAR_MAX_LOADED_SESSIONS` | `1` (Render) | LRU cap on in-memory session DataFrames. |
+### Environment Variables (Verified Against Source Code)
+| Variable | Code Default | Render / Docker | Safe Usage Guidance |
+| :--- | :---: | :---: | :--- |
+| `AVISHKAR_ENV` | *(empty)* | `production` | Set to `production` to disable template auto-reload and enable static caching. |
+| `AVISHKAR_HISTORY_DIR` | `data/history` | `data/history` | Directory for persisted audit sessions. Set to a temporary directory for isolated tests/demos. |
+| `AVISHKAR_MAX_UPLOAD_MB` | `25` | `25` | Per-file upload cap (MB, min `1`) enforced consistently in frontend, backend, and HF service. |
+| `AVISHKAR_MAX_TOTAL_UPLOAD_MB` | `50` | `50` | Combined real + synthetic upload cap (MB, min `AVISHKAR_MAX_UPLOAD_MB`). |
+| `AVISHKAR_MAX_ESTIMATED_RAM_MB` | `180` | `180` | Pre-ingestion estimated `deep=True` DataFrame RAM guard (MB, min `32`). Keep at `180` on 512 MB hosts; raise locally (e.g., `600`) only when RAM permits. |
+| `AVISHKAR_MAX_LOADED_SESSIONS` | `2` | `1` | LRU cap on in-memory session DataFrames (min `1`). Keep at `1` on Render Free Tier. |
+| `PORT` | `5000` | `5000` (injected) | HTTP listen port used by `app.py` and Gunicorn container startup. |
+| `FLASK_DEBUG` | `0` | *(unset)* | Local dev only (`1`/`true`/`yes` when running `python -m authenticity_gap.web.app`). Never enable in production. |
+| `PYTHONPATH` | *(unset)* | `/app/src` | Set to `.;src` (PowerShell) or `src` so imports resolve cleanly without editable install. |
 
 > **Persistence & Security Note:** Uploaded custom audits stored in `data/history/` are **ephemeral** on free container tiers unless backed by a persistent disk volume. Do **not** upload confidential or regulated personal data to a publicly accessible demo instance.
 
@@ -239,4 +293,9 @@ See [`docs/PARALLEL_DEVELOPMENT_AND_API_CONTRACT.md`](docs/PARALLEL_DEVELOPMENT_
 3. **No Unsupported Privacy Guarantees:** Authenticity gap detection measures representation fidelity; zero exact record overlap does not prove formal differential privacy ($\epsilon, \delta$) or absence of non-exact memorization.
 4. **Validation Scope Limits:** Local offline validation covers **9 distinct real-world datasets across 8 independent domains** (Bank Marketing, Adult Census Income, Breast Cancer Wisconsin, Wine, Student-Por Education, Credit Default Finance, Diabetic Data Healthcare, Chicago 311 Government, and Online Retail). High-cardinality ID/free-text columns should be excluded prior to comparison, and the system does not claim universal cross-domain validity.
 5. **Subgroup Uncertainty & Coverage:** Module 4 subgroup warnings require a paired bootstrap 95% CI excluding zero (`ΔF1 ≥ 0.08` and `CI_low > 0`); CI-spanning flags are labeled exploratory. Because the bootstrap resamples fixed held-out test rows only, it omits training-split variance (`SE_emp / SE_boot = 1.05–1.45`), yielding `0.81–0.85` empirical coverage and up to `0.08` RF false-positive rate under imbalanced (`15%`) targets in controlled null simulations.
-6. **Correlation & Higher-Order Blind Spots:** The within-sample centered permutation correlation test exhibits FPR inflation under strong exponential curvature (`monotonic_exp_H0`: Pearson `0.20`, Spearman `0.12`) and quadratic dependence (Spearman `0.10`). Global pairwise checks also miss pure higher-order interactions (e.g., 3-way XOR), symmetric non-monotonic curves (`y = x²`), and tiny-minority conditional target flips.
+6. **Correlation Calibration & Statistical Boundaries (Post-`eacc302` Benchmark `0e2a918`):** Module 3 uses a studentized influence-function bootstrap below `N = 2,000` and an asymptotic influence-function sandwich z-test at larger `N` (calibrated FPR `0.030–0.065` across normal, skewed exponential, and `t_5`). Remaining boundaries:
+   - **Small-`N` bootstrap floor (`N = 500, p = 10, m = 45`):** `n_boot = 299` yields minimum `p = 0.00333`, so BH-adjusted `q ≥ 0.15 > 0.05` prevents detection (`0/3` power even at `|Δr| = 1.2`).
+   - **Heavy-tailed `t_3` (infinite 4th moment):** Mild FPR inflation (`0.062–0.080` across `N = 500..15,000`, settling to `0.045` at `N = 30,000`).
+   - **Local conditional correlation flips & GFI masking:** M1/M2/M3 do not evaluate within-subgroup correlations when marginals and global correlation remain preserved (`S4`), and composite GFI can remain `~91.4` under 4 simultaneous defects (`S5`).
+7. **Not Certified / Not Peer-Reviewed:** Avishkar is an internal research and auditing tool; it does **not** claim external peer review, regulatory certification, or universal cross-domain validity.
+8. **Minor Non-Blocking UI Items (P3):** On `390px` phone widths, the 3rd stat inside Module 4's summary banner (`-0.368`) clips slightly at the right edge; the legacy `top-header` bar (`Dataset: v1` / `User`) remains visible above Modules 4 and 5.
