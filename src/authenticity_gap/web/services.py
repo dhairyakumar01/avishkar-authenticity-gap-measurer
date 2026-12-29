@@ -3774,7 +3774,7 @@ def describe_module_availability(session_id: Optional[str], module_key: str) -> 
                     "status_label": "Target Ineligible",
                     "reason_code": ur.get("reason_code") or "target_ineligible",
                     "reason": _sanitize_user_reason(raw_reason, "The selected outcome variable did not meet the requirements for predictive evaluation."),
-                    "required_action": "Provide a dataset with a valid supervised outcome variable containing at least two distinct values.",
+                    "required_action": "Select a binary outcome column with exactly two distinct non-null classes in real data (Module 4 currently supports binary classification only).",
                 }
             if raw_st in ("unavailable", "not_available"):
                 return {

@@ -268,6 +268,17 @@ def compute_histogram_bins(r_clean: np.ndarray, s_clean: np.ndarray, num_bins: i
     }
 
 
+def _format_mean_pair(synth_mean: float, real_mean: float) -> Tuple[str, str]:
+    """Format a pair of means with adaptive precision so distinct values never render identically."""
+    diff = abs(synth_mean - real_mean)
+    for fmt in (".1f", ".2f", ".3f", ".4g", ".6g"):
+        s_str = format(synth_mean, fmt)
+        r_str = format(real_mean, fmt)
+        if s_str != r_str or diff < 1e-6:
+            return s_str, r_str
+    return format(synth_mean, ".6g"), format(real_mean, ".6g")
+
+
 def generate_feature_interpretation(
     col: str,
     is_numeric: bool,
@@ -283,17 +294,19 @@ def generate_feature_interpretation(
             return f"Distribution comparison completed for {col}."
         diff = synth_mean - real_mean
         pct = (abs(diff) / abs(real_mean) * 100.0) if abs(real_mean) > 1e-9 else 0.0
-        
+
         if abs(diff) < 1e-4:
             return f"Synthetic and reference {col} distributions have virtually identical central tendencies."
         elif diff < 0:
             if pct > 5.0:
-                return f"Synthetic data has lower average {col} compared to real data ({synth_mean:.1f} vs {real_mean:.1f}{unit})."
+                s_str, r_str = _format_mean_pair(synth_mean, real_mean)
+                return f"Synthetic data has lower average {col} compared to real data ({s_str} vs {r_str}{unit})."
             else:
                 return f"Synthetic data has slightly lower average {col} compared to real data."
         else:
             if pct > 5.0:
-                return f"Synthetic data has higher average {col} compared to real data ({synth_mean:.1f} vs {real_mean:.1f}{unit})."
+                s_str, r_str = _format_mean_pair(synth_mean, real_mean)
+                return f"Synthetic data has higher average {col} compared to real data ({s_str} vs {r_str}{unit})."
             else:
                 return f"Synthetic data has slightly higher average {col} compared to real data."
     else:

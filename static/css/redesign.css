@@ -3404,6 +3404,7 @@ body.mod4-active .content-body {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .prof-row-name {
@@ -3411,6 +3412,10 @@ body.mod4-active .content-body {
   font-weight: 700;
   color: #0e261c;
   line-height: 1.25;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .prof-tag {
@@ -3535,9 +3540,31 @@ body.mod4-active .content-body {
   }
   .prof-row-date, .prof-open-lbl {
     font-size: 0.76rem;
+    justify-self: end;
   }
   .prof-identity-card {
     flex-direction: column;
     align-items: flex-start;
+  }
+}
+
+@media (max-width: 560px) {
+  .prof-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 14px 16px;
+    gap: 8px 10px;
+  }
+  .prof-row-main {
+    grid-column: 1 / -1;
+  }
+  .prof-row-date {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+  .prof-status-pill {
+    justify-self: start;
+  }
+  .prof-open-lbl {
+    justify-self: end;
   }
 }

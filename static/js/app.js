@@ -620,6 +620,15 @@ function _formatProfileDate(raw) {
 function _classifyProfileStatus(s) {
   const st = String(s?.lifecycle_state || s?.status || "").toUpperCase();
   if (st === "COMPLETED" || st === "DONE" || s?.type === "benchmark") {
+    const ms = s?.module_statuses;
+    if (ms && typeof ms === "object") {
+      const vals = Object.values(ms).map((v) => String(v || "").toLowerCase());
+      const total = vals.length;
+      const doneCount = vals.filter((v) => v === "completed" || v === "done").length;
+      if (total > 0 && doneCount > 0 && doneCount < total) {
+        return { label: `Partial (${doneCount}/${total})`, cls: "is-pending" };
+      }
+    }
     return { label: "Completed", cls: "is-done" };
   }
   if (st === "FAILED" || st === "ERROR") {
@@ -6124,9 +6133,24 @@ export async function loadLocalRealityCoverageDashboard(sessionId = "benchmark")
         modeBanner.style.display = "none";
       }
     }
+    const confirmedTotal = Number(banner.confirmed_defects_count ?? 0);
+    const totalExamVal = Number(banner.total_regions_examined ?? 0);
+    const nonConfirmedVal = Number(
+      banner.non_confirmed_regions_count ?? Math.max(0, totalExamVal - confirmedTotal)
+    );
+    const cardsShownCount = Number(banner.descriptive_cards_shown ?? banner.regions_flagged ?? flaggedCards.length);
     if (totalExamined) totalExamined.textContent = formatNum(banner.total_regions_examined);
-    if (notFlagged) notFlagged.textContent = formatNum(banner.regions_not_flagged);
-    if (flaggedCount) flaggedCount.textContent = formatNum(banner.regions_flagged);
+    if (notFlagged) notFlagged.textContent = formatNum(nonConfirmedVal);
+    if (flaggedCount) flaggedCount.textContent = formatNum(confirmedTotal);
+    const flaggedSub = document.getElementById("lrcFlaggedSub");
+    if (flaggedSub) {
+      flaggedSub.textContent =
+        cardsShownCount > 0 && confirmedTotal !== cardsShownCount
+          ? `FDR-controlled · Top ${cardsShownCount} cards shown`
+          : cardsShownCount > 0
+            ? `FDR-controlled · ${cardsShownCount} card(s) shown`
+            : "FDR-controlled";
+    }
 
     // 2. Render Flagged-Group Cards
     if (!cardsContainer) return;
@@ -7389,7 +7413,7 @@ function _buildUnavailableMeta(moduleLabel, payload, err = null, isPendingAudit 
       pill: "Ineligible",
       statusLabel: src.status_label || "Target Ineligible",
       reason: _sanitizeUserReason(src.reason || src.message, `The selected outcome variable did not meet the requirements for ${moduleLabel.toLowerCase()}.`),
-      requiredAction: src.required_action || "Provide a dataset with a valid supervised outcome variable.",
+      requiredAction: src.required_action || "Select a binary outcome column with exactly two distinct non-null classes in real data (Module 4 currently supports binary classification only).",
     };
   }
   if (code === "no_eligible_target") {
@@ -7643,7 +7667,14 @@ async function _agqLoadDetailedSummaryStrip(sessionId, loadSeq, m3Findings, nCon
         { label: "Synthetic share (%)", color: "#8faea0", cls: "is-bar" },
       ]);
       m2ChartEl.innerHTML = _agqSvgGroupedBars(pairs, xLbls, "Top Flagged Subgroups (G1–G" + items.length + ")", "Share (%)", (v) => `${Math.round(v)}%`);
-      const nDiv = items.filter((it) => String(it.status || "").includes("divergence")).length;
+      const _isConfirmedGapStatus = (stVal) => {
+        const s = String(stVal || "").toLowerCase();
+        if (!s || s.includes("equivalence") || s.includes("equivalent") || s.includes("indeterminate") || s.includes("unsupported") || s.includes("descriptive")) {
+          return false;
+        }
+        return s.includes("divergence") || s.includes("missing") || s.includes("underrepresented") || s.includes("overrepresented") || s.includes("novel");
+      };
+      const nGapBars = items.filter((it) => _isConfirmedGapStatus(it.status)).length;
       const totSg = typeof m2Res.value.total === "number" ? m2Res.value.total : items.length;
       setHint("agqMiniM2Hint", `Showing top ${items.length} of ${totSg.toLocaleString()} evaluated subgroups`);
       _agqGraphDetails.m2 = {
@@ -7660,12 +7691,15 @@ async function _agqLoadDetailedSummaryStrip(sessionId, loadSeq, m3Findings, nCon
           const d = sp - rp;
           return [`G${i + 1}: ${_agqHumanizeExpr(it.description || it.id || "")}`, `${rp.toFixed(1)}%`, `${sp.toFixed(1)}%`, `${d > 0 ? "+" : ""}${d.toFixed(1)}`];
         }),
-        observation: `${nDiv} of the ${items.length} displayed subgroups show statistically supported representation shifts.`,
+        observation: `${nGapBars} of the ${items.length} displayed subgroups show statistically supported representation gaps (missing, underrepresented, overrepresented, novel, or divergent).`,
         limitation: "Displays only the top-ranked subgroups from Module 2; rare or untested intersections may also differ.",
       };
-      if (nDiv === 0) {
+      const hasDescriptiveDiff = items.some((it) => Math.abs(Number(it.reference_prevalence || 0) - Number(it.synthetic_prevalence || 0)) >= 0.05);
+      if (nGapBars === 0 && !hasDescriptiveDiff) {
         m2PillEl.className = "agq7-mini-pill is-good"; m2PillEl.innerHTML = `${_agqPillIcon("good")}<span>No Gaps</span>`;
-      } else if (nDiv <= 2) {
+      } else if (nGapBars === 0 && hasDescriptiveDiff) {
+        m2PillEl.className = "agq7-mini-pill is-neutral"; m2PillEl.innerHTML = `${_agqPillIcon("warn")}<span>Needs Review</span>`;
+      } else if (nGapBars <= 2) {
         m2PillEl.className = "agq7-mini-pill is-warn"; m2PillEl.innerHTML = `${_agqPillIcon("warn")}<span>Minor Gaps</span>`;
       } else {
         m2PillEl.className = "agq7-mini-pill is-warn"; m2PillEl.innerHTML = `${_agqPillIcon("warn")}<span>Gaps Found</span>`;

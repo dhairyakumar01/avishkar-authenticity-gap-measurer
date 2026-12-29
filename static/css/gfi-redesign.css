@@ -90,6 +90,8 @@ body.gfi-active .content-body {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .gfi-rd-dataset-chip {
@@ -102,6 +104,14 @@ body.gfi-active .content-body {
   padding: 4px 12px;
   font-size: 0.8rem;
   color: #3a4f45;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.gfi-rd-dataset-chip > span {
+  flex: 0 0 auto;
 }
 
 .gfi-rd-dataset-chip select {
@@ -113,6 +123,20 @@ body.gfi-active .content-body {
   color: #11241c;
   outline: none;
   cursor: pointer;
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 640px) {
+  .gfi-rd-topbar-right {
+    width: 100%;
+  }
+  .gfi-rd-dataset-chip {
+    width: 100%;
+  }
 }
 
 /* Hero Row: Title + Overall Fidelity Ring Card */

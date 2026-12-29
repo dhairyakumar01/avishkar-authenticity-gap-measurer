@@ -735,20 +735,27 @@ def fit_discretization_schema(
 
             edges = [-np.inf] + unique_cutoffs + [np.inf]
             # Format adaptively so fine-scale features (e.g., 0.004 vs 0.008 in clinical datasets)
-            # never collapse to duplicate '(0.0, 0.0]' bin labels in pd.cut() (S8-D1).
-            def _make_labels(fmt: str) -> List[str]:
+            # never collapse to duplicate OR zero-width '(0.0, 0.0]' bin labels in pd.cut().
+            def _make_labels(fmt: str) -> tuple[List[str], bool]:
                 out_l: List[str] = []
+                has_collapsed = False
                 for idx_e in range(len(edges) - 1):
-                    low_s = "-inf" if np.isneginf(edges[idx_e]) else format(edges[idx_e], fmt)
-                    high_s = "+inf" if np.isposinf(edges[idx_e + 1]) else format(edges[idx_e + 1], fmt)
+                    low_v, high_v = edges[idx_e], edges[idx_e + 1]
+                    low_s = "-inf" if np.isneginf(low_v) else format(low_v, fmt)
+                    high_s = "+inf" if np.isposinf(high_v) else format(high_v, fmt)
+                    if not np.isneginf(low_v) and not np.isposinf(high_v) and high_v > low_v and low_s == high_s:
+                        has_collapsed = True
                     out_l.append(f"({low_s}, {high_s}]")
-                return out_l
+                return out_l, has_collapsed
 
-            labels = _make_labels(".1f")
-            if len(set(labels)) != len(labels):
-                labels = _make_labels(".4g")
-            if len(set(labels)) != len(labels):
-                labels = _make_labels(".8g")
+            labels = []
+            for _fmt in (".1f", ".2f", ".3f", ".4g", ".6g", ".8g"):
+                cand_l, collapsed = _make_labels(_fmt)
+                if len(set(cand_l)) == len(cand_l) and not collapsed:
+                    labels = cand_l
+                    break
+            if not labels:
+                labels, _ = _make_labels(".8g")
             if len(set(labels)) != len(labels):
                 labels = [f"bin_{idx_e}_{lbl}" for idx_e, lbl in enumerate(labels)]
 
@@ -1723,6 +1730,33 @@ def compute_representation_metrics(p_real: float, p_synth: float) -> Dict[str, A
     }
 
 
+_SCIENTIFIC_LABEL_MAP = {
+    "ph": "pH",
+    "po2": "pO2",
+    "pco2": "pCO2",
+    "co2": "CO2",
+    "so2": "SO2",
+    "hba1c": "HbA1c",
+    "bmi": "BMI",
+    "hdl": "HDL",
+    "ldl": "LDL",
+    "iq": "IQ",
+    "id": "ID",
+    "dna": "DNA",
+    "rna": "RNA",
+}
+
+
+def _preserve_scientific_label(raw_name: str) -> str:
+    """Format column name for display while preserving canonical scientific casing (e.g. pH)."""
+    tokens = str(raw_name).strip().replace("_", " ").split()
+    out: List[str] = []
+    for tok in tokens:
+        mapped = _SCIENTIFIC_LABEL_MAP.get(tok.lower())
+        out.append(mapped if mapped else tok.title())
+    return " ".join(out)
+
+
 def format_subgroup_plain_name(description: str, predicates: Sequence[Any]) -> Tuple[str, str, str]:
     """
     Translate technical predicate conjunctions into plain-language group name,
@@ -1817,7 +1851,8 @@ def format_subgroup_plain_name(description: str, predicates: Sequence[Any]) -> T
             p_clean = p.replace("sentinel_", "").strip()
             if "=" in p_clean:
                 col_name, val = p_clean.split("=", 1)
-                col_disp = col_name.strip().replace("_", " ").title()
+                col_raw = col_name.strip()
+                col_disp = _preserve_scientific_label(col_raw)
                 val_disp = val.strip().strip("'\"")
                 if val_disp.startswith("(") and val_disp.endswith("]"):
                     inner = val_disp[1:-1]
@@ -2224,6 +2259,8 @@ def extract_local_reality_coverage_findings(
             "total_regions_examined": total_regions_examined,
             "regions_not_flagged": regions_not_flagged_count,
             "regions_flagged": regions_flagged_count,
+            "descriptive_cards_shown": regions_flagged_count,
+            "non_confirmed_regions_count": max(0, total_regions_examined - confirmed_defects_total),
             "confirmed_defects_count": confirmed_defects_total,
             "descriptive_unconfirmed_count": descriptive_unconfirmed_total,
             "summary_counts": summary_counts,

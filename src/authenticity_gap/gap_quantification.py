@@ -40,6 +40,31 @@ _MAX_REL_FINDINGS: int = 10                # Transparent cap on emitted relation
 _MAX_RULE_FINDINGS: int = 5                # Transparent cap on emitted integrity cards
 _MAX_TOTAL_FINDINGS: int = 20              # Transparent total cap (metadata reports omissions)
 
+_CANONICAL_SCIENTIFIC_LABELS: Dict[str, str] = {
+    "ph": "pH",
+    "po2": "pO2",
+    "pco2": "pCO2",
+    "co2": "CO2",
+    "so2": "SO2",
+    "hba1c": "HbA1c",
+    "bmi": "BMI",
+    "hdl": "HDL",
+    "ldl": "LDL",
+}
+
+
+def _format_feature_display_name(raw_col: str) -> str:
+    """Format a column name for titles while preserving canonical scientific casing (e.g. pH)."""
+    s = str(raw_col or "").strip()
+    if s.lower() in _CANONICAL_SCIENTIFIC_LABELS:
+        return _CANONICAL_SCIENTIFIC_LABELS[s.lower()]
+    return s.capitalize() if s else s
+
+
+def _build_pattern_label_in_prose(raw_col: str) -> str:
+    s = str(raw_col or "").strip()
+    return _CANONICAL_SCIENTIFIC_LABELS.get(s.lower(), s.lower())
+
 
 def _bh_adjust(p_values: Sequence[Optional[float]], family_size: Optional[int] = None) -> List[Optional[float]]:
     """Benjamini-Hochberg FDR adjustment preserving None entries and optional total family size m."""
@@ -1193,19 +1218,21 @@ def quantify_authenticity_gaps(
             s_props = []
 
         callouts = [
-            {"pts": f"{mean_diff:+.2f} {unit}".strip(), "desc": f"average difference between real and synthetic {col.lower()}."},
+            {"pts": f"{mean_diff:+.2f} {unit}".strip(), "desc": f"average difference between real and synthetic {_build_pattern_label_in_prose(col)}."},
             {"pts": f"{w_dist:.2f} distance", "desc": "Wasserstein distribution distance."},
         ]
 
+        _col_title = _format_feature_display_name(col)
+        _col_prose = _build_pattern_label_in_prose(col)
         pattern_findings.append({
             "id": f"finding_pattern_{col.lower()}",
-            "feature": col.capitalize(),
+            "feature": _col_title,
             "gap_type": "Different feature patterns",
-            "title": f"{col.capitalize()} distribution pattern difference",
+            "title": f"{_col_title} distribution pattern difference",
             "subtitle": (
-                f"The synthetic data displays a different value pattern for {col.lower()} compared to the real data."
+                f"The synthetic data displays a different value pattern for {_col_prose} compared to the real data."
                 if is_supported
-                else f"Exploratory observed difference in {col.lower()} (not confirmed after multiplicity control and effect-size gating)."
+                else f"Exploratory observed difference in {_col_prose} (not confirmed after multiplicity control and effect-size gating)."
             ),
             "real_value_display": disp_r,
             "synth_value_display": disp_s,
@@ -1215,8 +1242,8 @@ def quantify_authenticity_gaps(
             "magnitude": magnitude,
             "evidence_status": evidence_status,
             "priority": priority,
-            "what_did_we_find": f"The value distribution for {col.lower()} shifted between real and synthetic data (Wasserstein distance: {w_dist:.2f}, normalized: {w_norm_f:.3f}).",
-            "how_different_summary": f"Synthetic data exhibits different spread and central tendency for {col.lower()}.",
+            "what_did_we_find": f"The value distribution for {_col_prose} shifted between real and synthetic data (Wasserstein distance: {w_dist:.2f}, normalized: {w_norm_f:.3f}).",
+            "how_different_summary": f"Synthetic data exhibits different spread and central tendency for {_col_prose}.",
             "callouts": callouts,
             "chart_data": {
                 "chart_type": "binned_distribution",
@@ -1374,7 +1401,7 @@ def quantify_authenticity_gaps(
                 continue
             rel_total_above_threshold += 1
 
-            raw_label = pair.get("feature_pair") or f"{col_a.capitalize()} & {col_b.capitalize()}"
+            raw_label = pair.get("feature_pair") or f"{_format_feature_display_name(col_a)} & {_format_feature_display_name(col_b)}"
             clean_label = raw_label.replace("\u2194", " & ").replace(" <-> ", " & ").strip()
             if col_a.lower() == "pdays" and col_b.lower() == "previous":
                 display_feature = "Pdays & Previous"
@@ -1543,7 +1570,7 @@ def quantify_authenticity_gaps(
 
                     rule_findings.append({
                         "id": f"finding_rule_{r_name.lower().replace(' ', '_')}",
-                        "feature": rule.get("column", "Integrity").capitalize(),
+                        "feature": _format_feature_display_name(rule.get("column", "Integrity")),
                         "gap_type": "Data rule violations",
                         "title": r_title,
                         "subtitle": r_sub,

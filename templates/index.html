@@ -16,9 +16,9 @@
   <link rel="stylesheet" href="/static/css/layout.css?v=20261229b">
   <link rel="stylesheet" href="/static/css/components.css?v=20261229b">
   <link rel="stylesheet" href="/static/css/utilities.css?v=20261229b">
-  <link rel="stylesheet" href="/static/css/redesign.css?v=20261229s">
+  <link rel="stylesheet" href="/static/css/redesign.css?v=20261229t">
   <link rel="stylesheet" href="/static/css/workflow-steps.css?v=20261229q">
-  <link rel="stylesheet" href="/static/css/gfi-redesign.css?v=20261229b">
+  <link rel="stylesheet" href="/static/css/gfi-redesign.css?v=20261229t">
   <link rel="stylesheet" href="/static/css/agq-redesign.css?v=20261229j">
 
   <!-- Zero-flash guard: hide analysis modules before first paint on Home / workflow Steps 1–4 -->
@@ -455,8 +455,9 @@
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>
                 </div>
                 <div class="lrc-kpi-meta">
-                  <span class="lrc-kpi-label">Regions not flagged</span>
+                  <span class="lrc-kpi-label">Not confirmed defects</span>
                   <span class="lrc-kpi-val" id="lrcNotFlagged">—</span>
+                  <span class="lrc-kpi-sub" id="lrcNotFlaggedSub" style="display:block;font-size:0.7rem;color:#64748b;">Equiv., indeterminate &amp; unconfirmed</span>
                 </div>
               </div>
 
@@ -465,8 +466,9 @@
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
                 </div>
                 <div class="lrc-kpi-meta">
-                  <span class="lrc-kpi-label">Regions flagged</span>
+                  <span class="lrc-kpi-label">Confirmed defects</span>
                   <span class="lrc-kpi-val" id="lrcFlaggedCount" style="color:#dc2626;">—</span>
+                  <span class="lrc-kpi-sub" id="lrcFlaggedSub" style="display:block;font-size:0.7rem;color:#64748b;">FDR-controlled</span>
                 </div>
               </div>
             </div>
@@ -1669,33 +1671,33 @@
                     </div>
                   </div>
 
-                  <p class="s4-scope-label">Comprehensive Audit Pipeline (Runs Automatically in Order)</p>
+                  <p class="s4-scope-label">Comprehensive Audit Pipeline (Execution Order: M1 &rarr; M2 &rarr; M4 &rarr; M3)</p>
                   <div class="s4-scope-strip">
                     <div class="s4-scope-step">
                       <span class="s4-scope-num">1</span>
                       <div>
-                        <div class="s4-scope-name">Statistical Similarity</div>
+                        <div class="s4-scope-name">Statistical Similarity <span class="s4-mod-code" style="font-size:0.7rem;font-weight:700;color:#124532;background:#e6f1e9;border-radius:999px;padding:1px 6px;margin-left:4px;">M1</span></div>
                         <div class="s4-scope-sub">Marginal distributions &amp; correlations</div>
                       </div>
                     </div>
                     <div class="s4-scope-step">
                       <span class="s4-scope-num">2</span>
                       <div>
-                        <div class="s4-scope-name">Missing Patterns</div>
+                        <div class="s4-scope-name">Missing Patterns <span class="s4-mod-code" style="font-size:0.7rem;font-weight:700;color:#124532;background:#e6f1e9;border-radius:999px;padding:1px 6px;margin-left:4px;">M2</span></div>
                         <div class="s4-scope-sub">1D &amp; 2D subgroup coverage</div>
                       </div>
                     </div>
                     <div class="s4-scope-step">
                       <span class="s4-scope-num">3</span>
                       <div>
-                        <div class="s4-scope-name">Predictive Performance</div>
-                        <div class="s4-scope-sub">Runs if target column selected</div>
+                        <div class="s4-scope-name">Predictive Performance <span class="s4-mod-code" style="font-size:0.7rem;font-weight:700;color:#124532;background:#e6f1e9;border-radius:999px;padding:1px 6px;margin-left:4px;">M4</span></div>
+                        <div class="s4-scope-sub">Runs if binary target selected</div>
                       </div>
                     </div>
                     <div class="s4-scope-step">
                       <span class="s4-scope-num">4</span>
                       <div>
-                        <div class="s4-scope-name">Authenticity Gaps</div>
+                        <div class="s4-scope-name">Authenticity Gaps <span class="s4-mod-code" style="font-size:0.7rem;font-weight:700;color:#124532;background:#e6f1e9;border-radius:999px;padding:1px 6px;margin-left:4px;">M3</span></div>
                         <div class="s4-scope-sub">Quantified gap synthesis</div>
                       </div>
                     </div>
@@ -1736,12 +1738,6 @@
                   <details class="s4-adv-details" id="detailsAdvancedConfig">
                     <summary class="s4-adv-summary">Advanced Settings</summary>
                     <div class="s4-adv-grid">
-                      <div class="form-group">
-                        <label for="cfgTargetColumn" class="form-label">Target Column Override (Optional)</label>
-                        <select id="cfgTargetColumn" class="s4-select">
-                          <option value="">Auto-detect automatically (Recommended)</option>
-                        </select>
-                      </div>
                       <div class="form-group">
                         <label for="cfgMaxDimension" class="form-label">Group Depth</label>
                         <select id="cfgMaxDimension" class="s4-select">
@@ -1857,14 +1853,14 @@
                   <div class="s4-panel-box">
                     <h3 class="s4-panel-title">
                       <span>Execution Timeline</span>
-                      <span style="font-weight:500; text-transform:none; letter-spacing:0; font-size:0.74rem; color:var(--av-ink-subtle);">Sequential stages</span>
+                      <span style="font-weight:500; text-transform:none; letter-spacing:0; font-size:0.74rem; color:var(--av-ink-subtle);">Order: M1 &rarr; M2 &rarr; M4 &rarr; M3</span>
                     </h3>
                     <div class="s4-timeline" id="s4ModuleTimeline">
                       <div class="s4-mod-row" data-mod="statistical_similarity">
                         <div class="s4-mod-left">
                           <span class="s4-mod-indicator">1</span>
                           <div>
-                            <div class="s4-mod-name">Statistical Similarity</div>
+                            <div class="s4-mod-name">Statistical Similarity <span class="s4-mod-code" style="font-size:0.68rem;font-weight:700;color:#124532;background:#e6f1e9;border-radius:999px;padding:1px 6px;margin-left:4px;">M1</span></div>
                             <div class="s4-mod-desc">Wasserstein, TVD &amp; correlation checks</div>
                           </div>
                         </div>
@@ -1874,7 +1870,7 @@
                         <div class="s4-mod-left">
                           <span class="s4-mod-indicator">2</span>
                           <div>
-                            <div class="s4-mod-name">Missing Patterns</div>
+                            <div class="s4-mod-name">Missing Patterns <span class="s4-mod-code" style="font-size:0.68rem;font-weight:700;color:#124532;background:#e6f1e9;border-radius:999px;padding:1px 6px;margin-left:4px;">M2</span></div>
                             <div class="s4-mod-desc">Subgroup mining, Fisher/Score &amp; TOST</div>
                           </div>
                         </div>
@@ -1884,7 +1880,7 @@
                         <div class="s4-mod-left">
                           <span class="s4-mod-indicator">3</span>
                           <div>
-                            <div class="s4-mod-name">Predictive Performance</div>
+                            <div class="s4-mod-name">Predictive Performance <span class="s4-mod-code" style="font-size:0.68rem;font-weight:700;color:#124532;background:#e6f1e9;border-radius:999px;padding:1px 6px;margin-left:4px;">M4</span></div>
                             <div class="s4-mod-desc">TRTR vs. TSTR utility evaluation</div>
                           </div>
                         </div>
@@ -1894,7 +1890,7 @@
                         <div class="s4-mod-left">
                           <span class="s4-mod-indicator">4</span>
                           <div>
-                            <div class="s4-mod-name">Authenticity Gaps</div>
+                            <div class="s4-mod-name">Authenticity Gaps <span class="s4-mod-code" style="font-size:0.68rem;font-weight:700;color:#124532;background:#e6f1e9;border-radius:999px;padding:1px 6px;margin-left:4px;">M3</span></div>
                             <div class="s4-mod-desc">Global &amp; local gap quantification</div>
                           </div>
                         </div>
@@ -3140,6 +3136,6 @@
   </div>
 
   <!-- Main ES6 Application Orchestration -->
-  <script type="module" src="/static/js/app.js?v=20261229s"></script>
+  <script type="module" src="/static/js/app.js?v=20261229t"></script>
 </body>
 </html>
