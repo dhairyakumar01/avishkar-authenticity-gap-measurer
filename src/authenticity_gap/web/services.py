@@ -88,18 +88,18 @@ if not os.environ.get("AVISHKAR_HISTORY_DIR", "").strip():
 # Dynamic upload & memory admission limits (configurable via env vars; Free Tier safe defaults)
 def get_max_upload_bytes() -> int:
     try:
-        mb = max(1, int(os.environ.get("AVISHKAR_MAX_UPLOAD_MB", "15")))
+        mb = max(1, int(os.environ.get("AVISHKAR_MAX_UPLOAD_MB", "25")))
     except ValueError:
-        mb = 15
+        mb = 25
     return mb * 1024 * 1024
 
 
 def get_max_total_upload_bytes() -> int:
     per_file_mb = get_max_upload_bytes() // (1024 * 1024)
     try:
-        mb = max(per_file_mb, int(os.environ.get("AVISHKAR_MAX_TOTAL_UPLOAD_MB", "24")))
+        mb = max(per_file_mb, int(os.environ.get("AVISHKAR_MAX_TOTAL_UPLOAD_MB", "50")))
     except ValueError:
-        mb = max(per_file_mb, 24)
+        mb = max(per_file_mb, 50)
     return mb * 1024 * 1024
 
 
@@ -197,7 +197,7 @@ def _evict_lru_session_dataframes(protect_ids: Optional[set] = None) -> List[str
     return evicted
 
 
-# Backward-compatible constant alias reflecting default 15 MB Free Tier cap
+# Backward-compatible constant alias reflecting default 25 MB per-file cap
 MAX_UPLOAD_SIZE_BYTES = get_max_upload_bytes()
 
 # Session store: session_id -> AuditSession dictionary

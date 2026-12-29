@@ -784,8 +784,8 @@ function initWorkflowPathSelection() {
 // Step 2: Dropzones, File Validation, & Inspection
 // -----------------------------------------------------------------------------
 const ALLOWED_UPLOAD_EXTS = [".csv", ".xlsx", ".xls"];
-const DEFAULT_MAX_UPLOAD_MB = 15;
-const DEFAULT_MAX_TOTAL_UPLOAD_MB = 24;
+const DEFAULT_MAX_UPLOAD_MB = 25;
+const DEFAULT_MAX_TOTAL_UPLOAD_MB = 50;
 
 function getMaxUploadMb() {
   return Number(State.maxUploadMb) > 0 ? Number(State.maxUploadMb) : DEFAULT_MAX_UPLOAD_MB;

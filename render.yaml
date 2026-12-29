@@ -9,9 +9,9 @@ services:
       - key: AVISHKAR_ENV
         value: production
       - key: AVISHKAR_MAX_UPLOAD_MB
-        value: "15"
+        value: "25"
       - key: AVISHKAR_MAX_TOTAL_UPLOAD_MB
-        value: "24"
+        value: "50"
       - key: AVISHKAR_MAX_ESTIMATED_RAM_MB
         value: "180"
       - key: AVISHKAR_MAX_LOADED_SESSIONS

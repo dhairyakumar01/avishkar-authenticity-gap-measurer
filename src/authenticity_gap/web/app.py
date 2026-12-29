@@ -28,15 +28,15 @@ def create_app(test_config: dict = None) -> Flask:
         static_url_path="/static",
     )
 
-    # Safe upload size cap (configurable via AVISHKAR_MAX_UPLOAD_MB; default 15 MB for Render Free Tier)
+    # Safe upload size cap (configurable via AVISHKAR_MAX_UPLOAD_MB; default 25 MB per file / 50 MB total)
     try:
-        max_upload_mb = max(1, int(os.environ.get("AVISHKAR_MAX_UPLOAD_MB", "15")))
+        max_upload_mb = max(1, int(os.environ.get("AVISHKAR_MAX_UPLOAD_MB", "25")))
     except ValueError:
-        max_upload_mb = 15
+        max_upload_mb = 25
     try:
-        max_total_upload_mb = max(max_upload_mb, int(os.environ.get("AVISHKAR_MAX_TOTAL_UPLOAD_MB", "24")))
+        max_total_upload_mb = max(max_upload_mb, int(os.environ.get("AVISHKAR_MAX_TOTAL_UPLOAD_MB", "50")))
     except ValueError:
-        max_total_upload_mb = max(max_upload_mb, 24)
+        max_total_upload_mb = max(max_upload_mb, 50)
     try:
         max_estimated_ram_mb = max(32, int(os.environ.get("AVISHKAR_MAX_ESTIMATED_RAM_MB", "180")))
     except ValueError:

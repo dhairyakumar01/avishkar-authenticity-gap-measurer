@@ -22,12 +22,12 @@ CACHE_DIR.mkdir(parents=True, exist_ok=True)
 HF_API_BASE = "https://huggingface.co/api/datasets"
 HF_RESOLVE_BASE = "https://huggingface.co/datasets"
 
-# Strict safety constraints (synchronized with AVISHKAR_MAX_UPLOAD_MB; default 15 MB for Free Tier)
+# Strict safety constraints (synchronized with AVISHKAR_MAX_UPLOAD_MB; default 25 MB per file)
 def get_max_download_bytes() -> int:
     try:
-        mb = max(1, int(os.environ.get("AVISHKAR_MAX_UPLOAD_MB", "15")))
+        mb = max(1, int(os.environ.get("AVISHKAR_MAX_UPLOAD_MB", "25")))
     except ValueError:
-        mb = 15
+        mb = 25
     return mb * 1024 * 1024
 
 

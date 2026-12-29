@@ -159,7 +159,7 @@ def test_fin01_concurrent_ingestion_and_eviction_no_errors_or_deadlocks(tmp_path
 def test_fin02_static_js_escapes_hf_and_module_sinks():
     app_js = pathlib.Path("static/js/app.js").read_text(encoding="utf-8")
     required_escaped_patterns = [
-        'escapeHtml(item.id)',
+        'escapeHtml(repoId)',
         'escapeHtml(item.author || "Community")',
         'escapeHtml(item.license)',
         'escapeHtml(query || domain)',
@@ -168,13 +168,11 @@ def test_fin02_static_js_escapes_hf_and_module_sinks():
         'escapeHtml(rel.feature_pair)',
         'escapeHtml(v.purpose || v.description)',
         'escapeHtml(v.evidence || "No specific evidence recorded.")',
-        'escapeHtml(card.name)',
-        'escapeHtml(conditionText)',
-        'escapeHtml(f.feature_or_group)',
-        'escapeHtml(f.gap_category)',
-        'escapeHtml(item.title)',
-        'escapeHtml(t.text)',
-        'escapeHtml(callouts[0].bold)',
+        'titleEl.textContent = card.name',
+        'defEl.textContent = conditionText',
+        'escapeHtml(nm.charAt(0).toUpperCase() + nm.slice(1))',
+        'escapeHtml(group.evLabel)',
+        'escapeHtml(item.title || item.name || "Check")',
         'escapeHtml(col1)} and ${escapeHtml(col2)',
     ]
     for pat in required_escaped_patterns:
@@ -303,7 +301,7 @@ def test_fin04_json_routes_reject_non_dict_and_malformed_with_400(tmp_path, endp
 
 def test_fin05_hf_download_limit_matches_backend_and_frontend(monkeypatch):
     monkeypatch.delenv("AVISHKAR_MAX_UPLOAD_MB", raising=False)
-    assert huggingface_service.get_max_download_bytes() == 15 * 1024 * 1024
+    assert huggingface_service.get_max_download_bytes() == 25 * 1024 * 1024
     assert huggingface_service.get_max_download_bytes() == services.get_max_upload_bytes()
 
     monkeypatch.setenv("AVISHKAR_MAX_UPLOAD_MB", "7")

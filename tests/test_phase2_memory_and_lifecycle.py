@@ -44,10 +44,10 @@ def test_default_limits_and_health_endpoint(tmp_path, monkeypatch):
     r = cl.get("/api/health")
     assert r.status_code == 200
     d = r.get_json()
-    assert d["max_upload_mb"] == 15
-    assert d["max_total_upload_mb"] == 24
+    assert d["max_upload_mb"] == 25
+    assert d["max_total_upload_mb"] == 50
     assert d["max_estimated_ram_mb"] == 180
-    assert services.get_max_upload_bytes() == 15 * 1024 * 1024
+    assert services.get_max_upload_bytes() == 25 * 1024 * 1024
 
 
 def test_total_payload_and_estimated_ram_guards(tmp_path, monkeypatch):
