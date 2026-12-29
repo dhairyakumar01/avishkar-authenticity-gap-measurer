@@ -1080,6 +1080,13 @@
                 <h3 class="mod4-card-title">Real vs. Synthetic Model Comparison</h3>
                 <p class="mod4-card-subtitle">Higher bars mean better performance. Overall delta shows <code>TSTR &minus; TRTR</code> (negative = synthetic lower).</p>
               </div>
+              <div id="mod4EvalControls" style="display: none; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <label for="mod4TargetSelect" style="font-size: 0.78rem; color: #475569; font-weight: 600;">Binary target:</label>
+                <select id="mod4TargetSelect" class="form-select" style="width: auto; min-width: 170px; padding: 5px 10px; font-size: 0.82rem;">
+                  <option value="">-- Select column --</option>
+                </select>
+                <button type="button" class="btn btn-primary btn-sm" id="btnMod4Evaluate">Evaluate</button>
+              </div>
             </div>
 
             <div class="chart-container" id="utilityContainerMod4" style="margin-bottom: 18px; height: 280px;">
@@ -2355,6 +2362,7 @@
                   <select id="cfgTargetColumn" class="form-select" style="font-weight: 500;">
                     <option value="">-- Skip predictive model comparison --</option>
                   </select>
+                  <div style="font-size: 0.78rem; color: #64748b; margin-top: 6px;">Requires a binary target column (2 classes) and sufficient rows (≥100 recommended so the 20% held-out test split is meaningful).</div>
                 </div>
               </div>
             </div>

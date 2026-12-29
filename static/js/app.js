@@ -5293,8 +5293,75 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
             <td class="num">${_fmtMetric(bControl.pr_auc_mean)} &plusmn; ${_fmtMetric(bControl.pr_auc_std)}</td>
           </tr>
         `;
-      } else {
+      } else if (sessionId === "benchmark") {
         tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #64748b; padding: 18px;">Benchmark data unavailable</td></tr>`;
+      } else {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #475569; padding: 18px;">Predictive evaluation has not been run yet for this session. Select a binary target column above and click <strong>Evaluate</strong>.</td></tr>`;
+      }
+    }
+
+    // Populate and wire in-tab binary target selector for custom sessions
+    const evalControls = document.getElementById("mod4EvalControls");
+    const targetSelect = document.getElementById("mod4TargetSelect");
+    const evalBtn = document.getElementById("btnMod4Evaluate");
+    if (evalControls && targetSelect && evalBtn) {
+      if (sessionId === "benchmark") {
+        evalControls.style.display = "none";
+      } else {
+        evalControls.style.display = "flex";
+        evalControls.dataset.sessionId = sessionId;
+        const prevTarget = (res && res.target_column) || "";
+        fetch(`/api/data-preparation/schema?session_id=${encodeURIComponent(sessionId)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((schemaRes) => {
+            if (evalControls.dataset.sessionId !== sessionId) return;
+            const cols = (schemaRes && Array.isArray(schemaRes.schema))
+              ? schemaRes.schema.map((sc) => sc.column).filter(Boolean)
+              : [];
+            targetSelect.innerHTML = "";
+            const placeholder = document.createElement("option");
+            placeholder.value = "";
+            placeholder.textContent = "-- Select binary target --";
+            targetSelect.appendChild(placeholder);
+            cols.forEach((col) => {
+              const opt = document.createElement("option");
+              opt.value = col;
+              opt.textContent = col;
+              if (col === prevTarget) opt.selected = true;
+              targetSelect.appendChild(opt);
+            });
+          })
+          .catch(() => {});
+
+        if (!evalBtn.dataset.hasListener) {
+          evalBtn.dataset.hasListener = "true";
+          evalBtn.addEventListener("click", async () => {
+            const activeSid = evalControls.dataset.sessionId;
+            const chosenTarget = targetSelect.value;
+            if (!activeSid || !chosenTarget) {
+              alert("Please select a binary target column first.");
+              return;
+            }
+            evalBtn.disabled = true;
+            const origText = evalBtn.textContent;
+            evalBtn.textContent = "Evaluating...";
+            try {
+              const resp = await fetch("/api/downstream-utility/evaluate", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ session_id: activeSid, target_column: chosenTarget }),
+              });
+              const data = await resp.json();
+              if (!resp.ok) throw new Error(data.message || `HTTP ${resp.status}`);
+              await loadDownstreamUtilityTab(activeSid);
+            } catch (err) {
+              alert(`Predictive evaluation failed: ${err.message}`);
+            } finally {
+              evalBtn.disabled = false;
+              evalBtn.textContent = origText;
+            }
+          });
+        }
       }
     }
 

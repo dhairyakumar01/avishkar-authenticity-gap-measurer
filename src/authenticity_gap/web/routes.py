@@ -763,6 +763,11 @@ def evaluate_downstream_utility():
         if res.get("error_type") == "invalid_classifier_family":
             return jsonify({"error": True, "message": res.get("message")}), 400
         session["utility_results"] = res
+        if session.get("type") != "benchmark":
+            cfg = session.setdefault("config", {})
+            if isinstance(cfg, dict):
+                cfg["target_column"] = target_col
+            services.persist_audit_session(session_id)
         return jsonify(res)
 
 
