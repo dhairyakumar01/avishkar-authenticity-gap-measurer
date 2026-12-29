@@ -17,6 +17,31 @@ from authenticity_gap.web.json_utils import sanitize_for_json
 api_bp = Blueprint("api", __name__, url_prefix="/api")
 
 
+def _parse_json_dict_body(allow_empty: bool = False):
+    """Parse and require a JSON object (dict) body for parameter-bearing POST routes."""
+    raw = request.get_data(cache=True)
+    if not raw or not raw.strip():
+        if allow_empty:
+            return {}, None
+        return None, (
+            jsonify({
+                "error": True,
+                "message": "Invalid or missing JSON request body; expected a JSON object.",
+            }),
+            400,
+        )
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return None, (
+            jsonify({
+                "error": True,
+                "message": "Invalid JSON request body; expected a JSON object.",
+            }),
+            400,
+        )
+    return payload, None
+
+
 # ---------------------------------------------------------------------------
 # Session & Ingestion Management Endpoints
 # ---------------------------------------------------------------------------
@@ -125,6 +150,16 @@ def upload_datasets():
         synth_bytes = synth_file.read()
         synth_filename = synth_file.filename
 
+        max_total_bytes = services.get_max_total_upload_bytes()
+        if (len(real_bytes) + len(synth_bytes)) > max_total_bytes:
+            return jsonify({
+                "error": True,
+                "message": (
+                    f"Combined upload size ({(len(real_bytes) + len(synth_bytes)) / (1024*1024):.1f} MB) "
+                    f"exceeds the {max_total_bytes // (1024*1024)} MB total server limit."
+                ),
+            }), 413
+
         ingest_res = services.create_and_ingest_custom_audit(
             audit_name=audit_name,
             real_file_bytes=real_bytes,
@@ -141,6 +176,8 @@ def upload_datasets():
         return jsonify(ingest_res), 201
     except ValueError as e:
         return jsonify({"error": True, "message": str(e)}), 400
+    except MemoryError:
+        return jsonify({"error": True, "message": "Dataset exceeded available server memory during ingestion."}), 413
     except Exception:
         import logging
         logging.getLogger(__name__).exception("Dataset ingestion failed for %s / %s", real_filename, getattr(synth_file, "filename", ""))
@@ -159,7 +196,8 @@ def validation_report():
         return jsonify({"error": True, "message": "No active audit session selected."}), 400
 
     try:
-        report = services.get_validation_report(session_id)
+        with services.pin_session(session_id):
+            report = services.get_validation_report(session_id)
         return jsonify({"status": "ok", "validation_report": report, **report})
     except ValueError as e:
         return jsonify({"error": True, "message": str(e)}), 404
@@ -170,7 +208,9 @@ def validation_report():
 @api_bp.route("/validation/resolve/mapping", methods=["POST"])
 def resolve_column_mapping():
     """Confirm semantic column mapping between synthetic and reference dataset."""
-    payload = request.get_json(silent=True) or {}
+    payload, err_resp = _parse_json_dict_body(allow_empty=False)
+    if err_resp is not None:
+        return err_resp
     session_id = payload.get("session_id") or services.get_active_session_id()
     mapping = payload.get("mapping", {})
 
@@ -180,12 +220,14 @@ def resolve_column_mapping():
         return jsonify({"error": True, "message": "Expected non-empty 'mapping' object."}), 400
 
     try:
-        updated_report = services.resolve_column_mapping(session_id, mapping)
-        sess = services.get_session(session_id)
+        with services.pin_session(session_id):
+            updated_report = services.resolve_column_mapping(session_id, mapping)
+            sess = services.get_session(session_id)
+            col_mapping = dict(sess.get("column_mapping", {})) if sess else mapping
         return jsonify({
             "status": "resolved",
             "validation_report": updated_report,
-            "column_mapping": sess.get("column_mapping", {}) if sess else mapping
+            "column_mapping": col_mapping,
         })
     except ValueError as e:
         return jsonify({"error": True, "message": str(e)}), 400
@@ -196,7 +238,9 @@ def resolve_column_mapping():
 @api_bp.route("/validation/resolve/exclude", methods=["POST"])
 def resolve_exclude_column():
     """Confirm exclusion of extra/unaligned column from comparison scope."""
-    payload = request.get_json(silent=True) or {}
+    payload, err_resp = _parse_json_dict_body(allow_empty=False)
+    if err_resp is not None:
+        return err_resp
     session_id = payload.get("session_id") or services.get_active_session_id()
     column = payload.get("column")
 
@@ -204,12 +248,14 @@ def resolve_exclude_column():
         return jsonify({"error": True, "message": "Missing 'session_id' or 'column'."}), 400
 
     try:
-        updated_report = services.resolve_exclude_column(session_id, column)
-        sess = services.get_session(session_id)
+        with services.pin_session(session_id):
+            updated_report = services.resolve_exclude_column(session_id, column)
+            sess = services.get_session(session_id)
+            excluded = list(sess.get("excluded_columns", [])) if sess else [column]
         return jsonify({
             "status": "resolved",
             "validation_report": updated_report,
-            "excluded_columns": sess.get("excluded_columns", []) if sess else [column]
+            "excluded_columns": excluded,
         })
     except ValueError as e:
         return jsonify({"error": True, "message": str(e)}), 400
@@ -220,7 +266,9 @@ def resolve_exclude_column():
 @api_bp.route("/validation/resolve/type", methods=["POST"])
 def resolve_column_type():
     """Safely convert synthetic column data type to match reference schema."""
-    payload = request.get_json(silent=True) or {}
+    payload, err_resp = _parse_json_dict_body(allow_empty=False)
+    if err_resp is not None:
+        return err_resp
     session_id = payload.get("session_id") or services.get_active_session_id()
     column = payload.get("column")
     target_type = payload.get("target_type") or "numeric"
@@ -229,17 +277,89 @@ def resolve_column_type():
         return jsonify({"error": True, "message": "Missing 'session_id' or 'column'."}), 400
 
     try:
-        updated_report = services.resolve_type_conversion(session_id, column, target_type)
-        sess = services.get_session(session_id)
+        with services.pin_session(session_id):
+            updated_report = services.resolve_type_conversion(session_id, column, target_type)
+            sess = services.get_session(session_id)
+            conversions = dict(sess.get("type_conversions", {})) if sess else {column: target_type}
         return jsonify({
             "status": "resolved",
             "validation_report": updated_report,
-            "type_conversions": sess.get("type_conversions", {}) if sess else {column: target_type}
+            "type_conversions": conversions,
         })
     except ValueError as e:
         return jsonify({"error": True, "message": str(e)}), 400
     except Exception as e:
         return jsonify({"error": True, "message": f"Type conversion failed: {str(e)}"}), 500
+
+
+@api_bp.route("/validation/resolve/sentinels", methods=["POST"])
+def resolve_sentinels_route():
+    """Opt-in symmetric sentinel missing-value normalization on working copies."""
+    payload, err_resp = _parse_json_dict_body(allow_empty=False)
+    if err_resp is not None:
+        return err_resp
+    session_id = payload.get("session_id") or services.get_active_session_id()
+    tokens = payload.get("tokens")
+
+    if not session_id or not isinstance(tokens, list) or not tokens:
+        return jsonify({"error": True, "message": "Missing 'session_id' or non-empty 'tokens' list."}), 400
+
+    try:
+        with services.pin_session(session_id):
+            updated_report, details = services.resolve_sentinels_with_details(session_id, tokens)
+            resp_payload = {
+                "status": "resolved",
+                "validation_report": updated_report,
+                **details,
+            }
+        return jsonify(resp_payload)
+    except ValueError as e:
+        return jsonify({"error": True, "message": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": True, "message": f"Sentinel normalization failed: {str(e)}"}), 500
+
+
+@api_bp.route("/validation/resolve/header-row", methods=["POST"])
+def resolve_header_row_route():
+    """Promote misplaced header row (row 1) on the specified dataset working copy."""
+    payload, err_resp = _parse_json_dict_body(allow_empty=False)
+    if err_resp is not None:
+        return err_resp
+    session_id = payload.get("session_id") or services.get_active_session_id()
+    role = payload.get("role") or "real"
+    raw_header_row = payload.get("header_row", 1)
+
+    if not session_id:
+        return jsonify({"error": True, "message": "Missing 'session_id'."}), 400
+    if isinstance(raw_header_row, bool):
+        return jsonify({"error": True, "message": "Invalid 'header_row': must be integer 1."}), 400
+    try:
+        if isinstance(raw_header_row, float):
+            if not raw_header_row.is_integer():
+                raise ValueError("non-integer float")
+            header_row = int(raw_header_row)
+        elif isinstance(raw_header_row, int):
+            header_row = raw_header_row
+        elif isinstance(raw_header_row, str) and raw_header_row.strip().lstrip("+-").isdigit():
+            header_row = int(raw_header_row.strip())
+        else:
+            raise ValueError("invalid header_row type")
+    except (ValueError, TypeError):
+        return jsonify({"error": True, "message": f"Invalid 'header_row' value {raw_header_row!r}: must be integer 1."}), 400
+
+    try:
+        with services.pin_session(session_id):
+            updated_report, details = services.resolve_header_row_with_details(session_id, role=role, header_row=header_row)
+            resp_payload = {
+                "status": "resolved",
+                "validation_report": updated_report,
+                **details,
+            }
+        return jsonify(resp_payload)
+    except ValueError as e:
+        return jsonify({"error": True, "message": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": True, "message": f"Header row promotion failed: {str(e)}"}), 500
 
 
 @api_bp.route("/reference/reality", methods=["GET"])
@@ -250,14 +370,16 @@ def get_reference_reality():
         return jsonify({"error": True, "message": "No active audit session selected."}), 400
 
     try:
-        report = services.get_validation_report(session_id)
-        sess = services.get_session(session_id)
+        with services.pin_session(session_id):
+            report = services.get_validation_report(session_id)
+            sess = services.get_session(session_id)
+            tx_log = list(sess.get("transformation_audit_log", [])) if sess else []
         return jsonify({
             "status": "ok",
             "reference_reality": report.get("reference_reality", {}),
             "tier_statuses": report.get("tier_statuses", {}),
             "harmonization_summary": report.get("harmonization_summary", {}),
-            "transformation_audit_log": sess.get("transformation_audit_log", []) if sess else [],
+            "transformation_audit_log": tx_log,
         })
     except ValueError as e:
         return jsonify({"error": True, "message": str(e)}), 404
@@ -268,15 +390,20 @@ def get_reference_reality():
 @api_bp.route("/reference/metadata", methods=["POST"])
 def update_reference_metadata():
     """Update reference reality declared metadata (population context, licensing, sampling)."""
-    payload = request.get_json(silent=True) or {}
+    payload, err_resp = _parse_json_dict_body(allow_empty=False)
+    if err_resp is not None:
+        return err_resp
     session_id = payload.get("session_id") or services.get_active_session_id()
     metadata = payload.get("metadata", {})
 
     if not session_id:
         return jsonify({"error": True, "message": "Missing 'session_id'."}), 400
+    if not isinstance(metadata, dict):
+        return jsonify({"error": True, "message": "Expected 'metadata' to be a JSON object."}), 400
 
     try:
-        updated_report = services.update_reference_metadata(session_id, metadata)
+        with services.pin_session(session_id):
+            updated_report = services.update_reference_metadata(session_id, metadata)
         return jsonify({
             "status": "updated",
             "validation_report": updated_report,
@@ -291,14 +418,17 @@ def update_reference_metadata():
 @api_bp.route("/validation/revalidate", methods=["POST"])
 def revalidate_datasets():
     """Recalculate 14-case validation rules and analysis readiness."""
-    payload = request.get_json(silent=True) or {}
+    payload, err_resp = _parse_json_dict_body(allow_empty=True)
+    if err_resp is not None:
+        return err_resp
     session_id = payload.get("session_id") or services.get_active_session_id()
 
     if not session_id:
         return jsonify({"error": True, "message": "Missing 'session_id'."}), 400
 
     try:
-        updated_report = services.revalidate_session(session_id)
+        with services.pin_session(session_id):
+            updated_report = services.revalidate_session(session_id)
         return jsonify({"status": "revalidated", "validation_report": updated_report})
     except ValueError as e:
         return jsonify({"error": True, "message": str(e)}), 400
@@ -318,10 +448,19 @@ def replace_dataset():
 
     try:
         file_bytes = file.read()
-        res = services.replace_session_dataset(session_id, role, file_bytes, file.filename)
+        max_file_bytes = services.get_max_upload_bytes()
+        if len(file_bytes) > max_file_bytes:
+            return jsonify({
+                "error": True,
+                "message": f"File size exceeds maximum permitted limit ({max_file_bytes // (1024*1024)} MB).",
+            }), 413
+        with services.pin_session(session_id):
+            res = services.replace_session_dataset(session_id, role, file_bytes, file.filename)
         return jsonify(res)
     except ValueError as e:
         return jsonify({"error": True, "message": str(e)}), 400
+    except MemoryError:
+        return jsonify({"error": True, "message": "Dataset exceeded available server memory during replacement."}), 413
     except Exception as e:
         return jsonify({"error": True, "message": f"Dataset replacement failed: {str(e)}"}), 500
 
@@ -373,7 +512,9 @@ def inspect_public_dataset():
 @api_bp.route("/public-datasets/retrieve", methods=["POST"])
 def retrieve_public_dataset():
     """Safely download selected tabular reference data file from Hugging Face Hub."""
-    payload = request.get_json(silent=True) or {}
+    payload, err_resp = _parse_json_dict_body(allow_empty=False)
+    if err_resp is not None:
+        return err_resp
     repo_id = payload.get("repo_id")
     file_path = payload.get("file_path")
 
@@ -407,7 +548,9 @@ def run_audit():
     - equivalence_delta: Optional[float]
     - target_column: Optional[str]
     """
-    payload = request.get_json(silent=True) or {}
+    payload, err_resp = _parse_json_dict_body(allow_empty=True)
+    if err_resp is not None:
+        return err_resp
     session_id = payload.get("session_id") or request.args.get("session_id") or services.get_active_session_id()
 
     col_mapping = payload.get("column_mapping")
@@ -417,14 +560,15 @@ def run_audit():
     target_col = payload.get("target_column") or None
 
     try:
-        res = services.execute_audit_analysis(
-            session_id=session_id,
-            column_mapping=col_mapping,
-            max_dimension=max_dim,
-            min_support=min_supp,
-            equivalence_delta=eq_delta,
-            target_column=target_col,
-        )
+        with services.pin_session(session_id):
+            res = services.execute_audit_analysis(
+                session_id=session_id,
+                column_mapping=col_mapping,
+                max_dimension=max_dim,
+                min_support=min_supp,
+                equivalence_delta=eq_delta,
+                target_column=target_col,
+            )
         return jsonify(res)
     except ValueError as e:
         return jsonify({"error": True, "message": str(e)}), 400
@@ -536,86 +680,90 @@ def controlled_utility():
 @api_bp.route("/downstream-utility/evaluate", methods=["POST"])
 def evaluate_downstream_utility():
     """Execute ad-hoc Module 4 downstream utility evaluation on active session datasets."""
-    payload = request.get_json(silent=True) or {}
+    payload, err_resp = _parse_json_dict_body(allow_empty=True)
+    if err_resp is not None:
+        return err_resp
     session_id = payload.get("session_id") or request.args.get("session_id") or services.get_active_session_id()
-    session = services.get_session(session_id)
-    if not session:
-        return jsonify({"error": True, "message": f"Session '{session_id}' not found."}), 404
+    with services.pin_session(session_id):
+        session = services.get_session(session_id)
+        if not session:
+            return jsonify({"error": True, "message": f"Session '{session_id}' not found."}), 404
 
-    real_df = session.get("harmonized_real_df") if session.get("harmonized_real_df") is not None else session.get("real_df")
-    synth_df = session.get("harmonized_synth_df") if session.get("harmonized_synth_df") is not None else session.get("synth_df")
-    if real_df is None or synth_df is None:
-        return jsonify({"error": True, "message": "Datasets not loaded for this session."}), 400
+        real_df = session.get("harmonized_real_df") if session.get("harmonized_real_df") is not None else session.get("real_df")
+        synth_df = session.get("harmonized_synth_df") if session.get("harmonized_synth_df") is not None else session.get("synth_df")
+        if real_df is None or synth_df is None:
+            return jsonify({"error": True, "message": "Datasets not loaded for this session."}), 400
 
-    target_col = payload.get("target_column") or session.get("target_column") or (session.get("config") or {}).get("target_column")
-    if not target_col:
-        return jsonify({"error": True, "message": "No target column specified for downstream evaluation."}), 400
+        target_col = payload.get("target_column") or session.get("target_column") or (session.get("config") or {}).get("target_column")
+        if not target_col:
+            return jsonify({"error": True, "message": "No target column specified for downstream evaluation."}), 400
 
-    import math as _math
+        import math as _math
 
-    def _parse_test_size(raw: Any) -> float:
-        if raw is None:
-            return 0.2
-        if isinstance(raw, bool):
-            raise ValueError("test_size must be a numeric value between 0.05 and 0.50, not a boolean.")
-        try:
-            val = float(raw)
-        except (TypeError, ValueError):
-            raise ValueError(f"Invalid test_size {raw!r}: must be a numeric value between 0.05 and 0.50.")
-        if not _math.isfinite(val):
-            raise ValueError(f"Invalid test_size {raw!r}: must be finite (NaN/Infinity not allowed).")
-        if not (0.05 <= val <= 0.50):
-            raise ValueError(f"test_size must be between 0.05 and 0.50 (got {val}).")
-        return val
-
-    def _parse_random_state(raw: Any) -> int:
-        if raw is None:
-            return 42
-        if isinstance(raw, bool):
-            raise ValueError("random_state must be a non-negative integer, not a boolean.")
-        if isinstance(raw, float):
-            if not _math.isfinite(raw) or not raw.is_integer():
-                raise ValueError(f"Invalid random_state {raw!r}: must be a non-negative integer.")
-            val = int(raw)
-        elif isinstance(raw, int):
-            val = raw
-        elif isinstance(raw, str):
-            s = raw.strip()
+        def _parse_test_size(raw: Any) -> float:
+            if raw is None:
+                return 0.2
+            if isinstance(raw, bool):
+                raise ValueError("test_size must be a numeric value between 0.05 and 0.50, not a boolean.")
             try:
-                val = int(s)
-            except ValueError:
+                val = float(raw)
+            except (TypeError, ValueError):
+                raise ValueError(f"Invalid test_size {raw!r}: must be a numeric value between 0.05 and 0.50.")
+            if not _math.isfinite(val):
+                raise ValueError(f"Invalid test_size {raw!r}: must be finite (NaN/Infinity not allowed).")
+            if not (0.05 <= val <= 0.50):
+                raise ValueError(f"test_size must be between 0.05 and 0.50 (got {val}).")
+            return val
+
+        def _parse_random_state(raw: Any) -> int:
+            if raw is None:
+                return 42
+            if isinstance(raw, bool):
+                raise ValueError("random_state must be a non-negative integer, not a boolean.")
+            if isinstance(raw, float):
+                if not _math.isfinite(raw) or not raw.is_integer():
+                    raise ValueError(f"Invalid random_state {raw!r}: must be a non-negative integer.")
+                val = int(raw)
+            elif isinstance(raw, int):
+                val = raw
+            elif isinstance(raw, str):
+                s = raw.strip()
+                try:
+                    val = int(s)
+                except ValueError:
+                    raise ValueError(f"Invalid random_state {raw!r}: must be a non-negative integer.")
+            else:
                 raise ValueError(f"Invalid random_state {raw!r}: must be a non-negative integer.")
-        else:
-            raise ValueError(f"Invalid random_state {raw!r}: must be a non-negative integer.")
-        if val < 0:
-            raise ValueError(f"random_state must be non-negative (got {val}).")
-        return val
+            if val < 0:
+                raise ValueError(f"random_state must be non-negative (got {val}).")
+            return val
 
-    classifier_family = payload.get("classifier_family") or payload.get("model_family") or "RandomForest"
-    positive_label = payload.get("positive_label")
-    try:
-        test_size = _parse_test_size(payload.get("test_size"))
-        random_state = _parse_random_state(payload.get("random_state"))
-    except ValueError as param_err:
-        return jsonify({"error": True, "message": str(param_err)}), 400
-    provenance_metadata = payload.get("provenance_metadata")
+        classifier_family = payload.get("classifier_family") or payload.get("model_family") or "RandomForest"
+        positive_label = payload.get("positive_label")
+        try:
+            test_size = _parse_test_size(payload.get("test_size"))
+            random_state = _parse_random_state(payload.get("random_state"))
+        except ValueError as param_err:
+            return jsonify({"error": True, "message": str(param_err)}), 400
+        provenance_metadata = payload.get("provenance_metadata")
 
-    local_report = session.get("primary_report")
-    res = services._run_utility_evaluation(
-        real_df,
-        synth_df,
-        target_column=target_col,
-        upstream_report=local_report,
-        classifier_family=classifier_family,
-        positive_label=positive_label,
-        test_size=test_size,
-        random_state=random_state,
-        provenance_metadata=provenance_metadata,
-    )
-    if res.get("error_type") == "invalid_classifier_family":
-        return jsonify({"error": True, "message": res.get("message")}), 400
-    session["utility_results"] = res
-    return jsonify(res)
+        local_report = session.get("primary_report")
+        res = services._run_utility_evaluation(
+            real_df,
+            synth_df,
+            target_column=target_col,
+            upstream_report=local_report,
+            classifier_family=classifier_family,
+            positive_label=positive_label,
+            test_size=test_size,
+            random_state=random_state,
+            provenance_metadata=provenance_metadata,
+            dataset_name=session.get("name") or session_id,
+        )
+        if res.get("error_type") == "invalid_classifier_family":
+            return jsonify({"error": True, "message": res.get("message")}), 400
+        session["utility_results"] = res
+        return jsonify(res)
 
 
 @api_bp.route("/global-fidelity/summary", methods=["GET"])
@@ -631,8 +779,9 @@ def global_fidelity_summary():
 @api_bp.route("/data-preparation/schema", methods=["GET"])
 def data_preparation_schema():
     """Profiles, schema compatibility, and first-5-rows previews for datasets."""
-    session_id = request.args.get("session_id")
-    data = services.get_data_profiles(session_id)
+    session_id = request.args.get("session_id") or services.get_active_session_id()
+    with services.pin_session(session_id):
+        data = services.get_data_profiles(session_id)
     return jsonify(data)
 
 
@@ -640,66 +789,68 @@ def data_preparation_schema():
 def download_pdf_report():
     """Download publication-quality PDF audit report for active or specified session."""
     session_id = request.args.get("session_id") or services.get_active_session_id()
-    session = services.get_session(session_id)
-    if not session:
-        return jsonify({"error": True, "message": f"Session '{session_id}' not found."}), 404
+    with services.pin_session(session_id):
+        session = services.get_session(session_id)
+        if not session:
+            return jsonify({"error": True, "message": f"Session '{session_id}' not found."}), 404
 
-    try:
-        pdf_bio = services.generate_session_pdf_report(session_id)
-        if not pdf_bio:
-            return jsonify({"error": True, "message": "Failed to generate PDF report."}), 500
+        try:
+            pdf_bio = services.generate_session_pdf_report(session_id)
+            if not pdf_bio:
+                return jsonify({"error": True, "message": "Failed to generate PDF report."}), 500
 
-        download_name = f"authenticheck_{session['id']}_audit_report.pdf"
-        return send_file(
-            pdf_bio,
-            mimetype="application/pdf",
-            as_attachment=True,
-            download_name=download_name,
-        )
-    except Exception as e:
-        return jsonify({"error": True, "message": f"PDF Generation Error: {str(e)}"}), 500
+            download_name = f"authenticheck_{session['id']}_audit_report.pdf"
+            return send_file(
+                pdf_bio,
+                mimetype="application/pdf",
+                as_attachment=True,
+                download_name=download_name,
+            )
+        except Exception as e:
+            return jsonify({"error": True, "message": f"PDF Generation Error: {str(e)}"}), 500
 
 
 @api_bp.route("/reports/download/<artifact_name>", methods=["GET"])
 def download_report(artifact_name: str):
     """Download verified JSON or PDF research artifact file safely."""
-    session_id = request.args.get("session_id")
-    session = services.get_session(session_id)
-    if not session:
-        return jsonify({"error": True, "message": "No active session found for download."}), 404
+    session_id = request.args.get("session_id") or services.get_active_session_id()
+    with services.pin_session(session_id):
+        session = services.get_session(session_id)
+        if not session:
+            return jsonify({"error": True, "message": "No active session found for download."}), 404
 
-    if artifact_name.lower().endswith(".pdf"):
-        pdf_bio = services.generate_session_pdf_report(session_id)
-        if not pdf_bio:
-            return jsonify({"error": True, "message": "Failed to generate PDF report."}), 500
-        return send_file(
-            pdf_bio,
-            mimetype="application/pdf",
-            as_attachment=True,
-            download_name=artifact_name,
-        )
+        if artifact_name.lower().endswith(".pdf"):
+            pdf_bio = services.generate_session_pdf_report(session_id)
+            if not pdf_bio:
+                return jsonify({"error": True, "message": "Failed to generate PDF report."}), 500
+            return send_file(
+                pdf_bio,
+                mimetype="application/pdf",
+                as_attachment=True,
+                download_name=artifact_name,
+            )
 
-    if session["type"] == "benchmark":
-        path = services.get_report_file_path(session_id, artifact_name)
-        if not path or not path.exists():
-            return jsonify({"error": True, "message": f"Artifact '{artifact_name}' not available."}), 404
-        return send_file(
-            path,
-            mimetype="application/json",
-            as_attachment=True,
-            download_name=artifact_name,
-        )
-    else:
-        # Dynamically stream custom session report
-        export_data = services.get_session_export_json(session_id)
-        if not export_data:
-            return jsonify({"error": True, "message": "Custom audit report not yet generated."}), 404
-        
-        clean_export = sanitize_for_json(export_data)
-        bio = io.BytesIO(json.dumps(clean_export, indent=2, allow_nan=False).encode("utf-8"))
-        return send_file(
-            bio,
-            mimetype="application/json",
-            as_attachment=True,
-            download_name=f"{session['id']}_authenticity_gap_report.json",
-        )
+        if session["type"] == "benchmark":
+            path = services.get_report_file_path(session_id, artifact_name)
+            if not path or not path.exists():
+                return jsonify({"error": True, "message": f"Artifact '{artifact_name}' not available."}), 404
+            return send_file(
+                path,
+                mimetype="application/json",
+                as_attachment=True,
+                download_name=artifact_name,
+            )
+        else:
+            # Dynamically stream custom session report
+            export_data = services.get_session_export_json(session_id)
+            if not export_data:
+                return jsonify({"error": True, "message": "Custom audit report not yet generated."}), 404
+
+            clean_export = sanitize_for_json(export_data)
+            bio = io.BytesIO(json.dumps(clean_export, indent=2, allow_nan=False).encode("utf-8"))
+            return send_file(
+                bio,
+                mimetype="application/json",
+                as_attachment=True,
+                download_name=f"{session['id']}_authenticity_gap_report.json",
+            )

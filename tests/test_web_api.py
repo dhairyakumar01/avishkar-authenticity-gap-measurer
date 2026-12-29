@@ -347,8 +347,11 @@ def test_regression_7_failed_audit_does_not_fall_back_to_benchmark(client):
     )
     sid = resp_up.get_json()["session_id"]
 
-    # Purposely corrupt session data to trigger execution exception
+    # Purposely corrupt session data (incl. disk path & harmonized copy) to trigger real execution exception
     services._AUDIT_SESSIONS[sid]["real_df"] = None
+    services._AUDIT_SESSIONS[sid]["real_csv_path"] = None
+    services._AUDIT_SESSIONS[sid]["harmonized_real_df"] = None
+    services._AUDIT_SESSIONS[sid]["harmonized_real_csv_path"] = None
 
     resp_run = client.post("/api/audit/run", json={"session_id": sid})
     assert resp_run.status_code == 500
@@ -659,7 +662,11 @@ def test_regression_13_provenance_and_schema_comparison_contract(client):
 # =============================================================================
 # REGRESSION TEST 14: Inspection Profile Contract & Multi-Dataset Pair Inspection
 # =============================================================================
-def test_regression_14_inspection_profile_contract_and_dataset_pairs(client):
+def test_regression_14_inspection_profile_contract_and_dataset_pairs(client, monkeypatch):
+    # Opt into larger local test budget when exercising the 19.2 MB Diabetic dataset (production default remains 15 MB)
+    monkeypatch.setenv("AVISHKAR_MAX_UPLOAD_MB", "25")
+    monkeypatch.setenv("AVISHKAR_MAX_TOTAL_UPLOAD_MB", "30")
+    monkeypatch.setenv("AVISHKAR_MAX_ESTIMATED_RAM_MB", "512")
     """
     Test 14: Verify that /api/audit/upload guarantees complete real_profile and
     synth_profile objects with numeric row_count and column_count, and that
@@ -768,7 +775,11 @@ def test_regression_14_inspection_profile_contract_and_dataset_pairs(client):
 # =============================================================================
 # REGRESSION TEST 15: Cross-Domain Compatibility & Graceful Degradation
 # =============================================================================
-def test_regression_15_cross_domain_compatibility_and_graceful_degradation(client):
+def test_regression_15_cross_domain_compatibility_and_graceful_degradation(client, monkeypatch):
+    # Opt into larger local test budget when exercising the 19.2 MB Diabetic dataset (production default remains 15 MB)
+    monkeypatch.setenv("AVISHKAR_MAX_UPLOAD_MB", "25")
+    monkeypatch.setenv("AVISHKAR_MAX_TOTAL_UPLOAD_MB", "30")
+    monkeypatch.setenv("AVISHKAR_MAX_ESTIMATED_RAM_MB", "512")
     """
     Test 15: Cross-domain robustness across European delimiters, partial column matching,
     unsupervised audits, and zero-overlap dataset pairs.
@@ -948,16 +959,16 @@ def test_regression_18_dataset_continuity_and_module_synchronization(client):
     4. Caches are properly serialized and deserialized across session reloading.
     5. Inactive or missing sessions return clean error states rather than fabricated data.
     """
-    df_real = pd.DataFrame({
+    df_real = pd.concat([pd.DataFrame({
         "age": [25, 45, 60, 35, 50, 42, 28, 38],
         "job": ["admin", "blue-collar", "technician", "services", "management", "admin", "services", "blue-collar"],
         "balance": [1000, 2500, 500, 3200, 1500, 800, 4200, 2100],
-    })
-    df_synth = pd.DataFrame({
+    })] * 4, ignore_index=True)
+    df_synth = pd.concat([pd.DataFrame({
         "client_age": [26, 46, 58, 36, 48, 40, 30, 39],
         "job": ["admin", "blue-collar", "technician", "services", "management", "admin", "services", "blue-collar"],
         "balance": [1100, 2400, 550, 3100, 1600, 850, 4100, 2050],
-    })
+    })] * 4, ignore_index=True)
 
     # 1. Ingest
     resp_up = client.post(
@@ -997,8 +1008,8 @@ def test_regression_18_dataset_continuity_and_module_synchronization(client):
     resp_prov = client.get(f"/api/dataset/provenance?session_id={sid}")
     assert resp_prov.status_code == 200
     prov = resp_prov.get_json()
-    assert prov["real_rows"] == 8
-    assert prov["synthetic_rows"] == 8
+    assert prov["real_rows"] == 32
+    assert prov["synthetic_rows"] == 32
     assert prov["feature_count"] == 3
     assert prov["real_filename"] == "bank_real.csv"
 
@@ -1006,8 +1017,8 @@ def test_regression_18_dataset_continuity_and_module_synchronization(client):
     resp_gfi = client.get(f"/api/global-fidelity/summary?session_id={sid}")
     assert resp_gfi.status_code == 200
     gfi_data = resp_gfi.get_json()
-    assert gfi_data["audit_summary"]["real_records"] == 8
-    assert gfi_data["audit_summary"]["synthetic_records"] == 8
+    assert gfi_data["audit_summary"]["real_records"] == 32
+    assert gfi_data["audit_summary"]["synthetic_records"] == 32
     assert "age" in gfi_data["feature_distributions"]
 
     # 6. Check Module 2 (Local Reality Coverage) returns valid session data

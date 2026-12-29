@@ -806,8 +806,8 @@ def quantify_authenticity_gaps(
             synth_pct = _safe_float(card.get("synth_pct", 0.0))
             rel_gap_pct = _safe_float(card.get("relative_gap_pct", 0.0))
 
-            # Dynamic feature label based on group conjunction
-            feat_label = name.split("&")[0].strip() if "&" in name else name
+            # Preserve full group conjunction label (avoid truncating 2D titles to first condition)
+            feat_label = name
 
             # Avoid duplicating Age only if dedicated Age group finding was already added
             if any(f.get("id") == "finding_age_groups" for f in groups_findings) and "age" in name.lower():
@@ -1430,6 +1430,35 @@ def quantify_authenticity_gaps(
         f["gap_category"] = f.get("gap_type", "")
         f["real_measurement"] = f.get("real_value_display", "")
         f["synthetic_measurement"] = f.get("synth_value_display", "")
+        # Metric-specific card labels (prevents labeling Cramér's V or prevalence as "mean")
+        _gt = str(f.get("gap_type") or "")
+        _fid = str(f.get("id") or "")
+        _sub_low = str(f.get("subtitle") or "").lower()
+        if "relationship" in _gt.lower() or _fid.startswith("finding_rel_"):
+            if "cram" in _sub_low:
+                f["real_label"] = "Real Cramér's V"
+                f["synth_label"] = "Synthetic Cramér's V"
+            elif "spearman" in _sub_low:
+                f["real_label"] = "Real Spearman ρ"
+                f["synth_label"] = "Synthetic Spearman ρ"
+            elif "pearson" in _sub_low:
+                f["real_label"] = "Real Pearson r"
+                f["synth_label"] = "Synthetic Pearson r"
+            else:
+                f["real_label"] = "Real association"
+                f["synth_label"] = "Synthetic association"
+        elif "group" in _gt.lower() or _fid.startswith("finding_group_") or _fid.startswith("finding_age_groups"):
+            f["real_label"] = "Real prevalence"
+            f["synth_label"] = "Synthetic prevalence"
+        elif "rule" in _gt.lower() or "violation" in _gt.lower():
+            f["real_label"] = "Real violations"
+            f["synth_label"] = "Synthetic violations"
+        elif "%" in str(f.get("real_value_display") or ""):
+            f["real_label"] = "Real rate"
+            f["synth_label"] = "Synthetic rate"
+        else:
+            f["real_label"] = "Real mean"
+            f["synth_label"] = "Synthetic mean"
         f["difference_and_units"] = f.get("diff_display", "")
         f["real_vs_synthetic_difference"] = f.get("diff_display", "")
         f["summary_text"] = f.get("subtitle", "")

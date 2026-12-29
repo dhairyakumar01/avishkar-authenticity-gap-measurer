@@ -1069,6 +1069,9 @@
           </div>
 
           <div id="mod4FailureBanner" class="mod4-failure-banner"></div>
+          <div id="mod4StatusBanner" style="display: none; margin-bottom: 14px; padding: 12px 16px; border-radius: 8px; border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; font-size: 0.88rem;">
+            <span id="mod4StatusBannerText"></span>
+          </div>
 
           <!-- Utility Results Card & Table -->
           <div class="table-card mod4-section-card">
@@ -1565,7 +1568,7 @@
                       <div class="dropzone-primary-text">Drag and drop your file here</div>
                       <div class="dropzone-or-divider">or</div>
                       <button type="button" class="btn-browse-action real-browse-btn" tabindex="-1">Browse files</button>
-                      <div class="dropzone-formats-hint">Supports CSV, XLSX, XLS · Up to 25 MB</div>
+                      <div class="dropzone-formats-hint">Supports CSV, XLSX, XLS · Up to 15 MB</div>
                     </div>
                   </div>
 
@@ -1581,7 +1584,7 @@
                       <div class="file-info-col">
                         <div class="file-title" id="fileRealName">chicago_311_service_requests.csv</div>
                         <div class="file-details-line">
-                          <span id="fileRealFormat">CSV</span> · <span id="fileRealSize">5.2 MB</span> · <span id="fileRealTime">Uploaded just now</span>
+                          <span id="fileRealFormat">CSV</span> · <span id="fileRealSize">5.2 MB</span> · <span id="fileRealTime">Selected · ready to check</span>
                         </div>
                       </div>
                     </div>
@@ -1592,7 +1595,7 @@
                             <polyline points="20 6 9 17 4 12"></polyline>
                           </svg>
                         </span>
-                        <span class="badge-check-text">Uploaded</span>
+                        <span class="badge-check-text">Selected</span>
                       </div>
                       <div class="kebab-menu-container">
                         <button type="button" class="kebab-trigger" id="kebabTriggerReal" title="File actions" aria-label="File options">
@@ -1652,7 +1655,7 @@
                       <div class="dropzone-primary-text">Drag and drop your file here</div>
                       <div class="dropzone-or-divider">or</div>
                       <button type="button" class="btn-browse-action synth-browse-btn" tabindex="-1">Browse files</button>
-                      <div class="dropzone-formats-hint">Supports CSV, XLSX, XLS · Up to 25 MB</div>
+                      <div class="dropzone-formats-hint">Supports CSV, XLSX, XLS · Up to 15 MB</div>
                     </div>
                   </div>
 
@@ -1668,7 +1671,7 @@
                       <div class="file-info-col">
                         <div class="file-title" id="fileSynthName">chicago_311_service_requests_synthetic.csv</div>
                         <div class="file-details-line">
-                          <span id="fileSynthFormat">CSV</span> · <span id="fileSynthSize">5.1 MB</span> · <span id="fileSynthTime">Uploaded just now</span>
+                          <span id="fileSynthFormat">CSV</span> · <span id="fileSynthSize">5.1 MB</span> · <span id="fileSynthTime">Selected · ready to check</span>
                         </div>
                       </div>
                     </div>
@@ -1679,7 +1682,7 @@
                             <polyline points="20 6 9 17 4 12"></polyline>
                           </svg>
                         </span>
-                        <span class="badge-check-text">Uploaded</span>
+                        <span class="badge-check-text">Selected</span>
                       </div>
                       <div class="kebab-menu-container">
                         <button type="button" class="kebab-trigger" id="kebabTriggerSynth" title="File actions" aria-label="File options">
@@ -2253,7 +2256,7 @@
                 </button>
                 <span id="valBlockerHint" class="val-blocker-message"></span>
                 <button class="btn btn-primary val-primary-action-btn" id="btnValProceedToAudit" type="button">
-                  Run Check Analysis →
+                  Continue to Configure Audit →
                 </button>
               </div>
             </div>
@@ -2343,8 +2346,8 @@
               <div class="config-section-header">
                 <span class="config-section-icon">🎯</span>
                 <div>
-                  <h3 class="config-section-title">Target Column (Optional)</h3>
-                  <p class="config-section-desc">Pick the column you want to predict to compare real vs. synthetic model accuracy.</p>
+                  <h3 class="config-section-title">Target Column (Optional — Binary Classification)</h3>
+                  <p class="config-section-desc">Pick a binary target column (2 distinct classes) to compare real vs. synthetic model accuracy. Multiclass or regression targets are skipped with an explicit notice.</p>
                 </div>
               </div>
               <div class="config-section-body">
