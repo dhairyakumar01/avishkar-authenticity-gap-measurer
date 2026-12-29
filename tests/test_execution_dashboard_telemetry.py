@@ -311,6 +311,7 @@ def test_deep_qa_ui_and_error_message_regressions(tmp_path, monkeypatch):
     assert 'e.key === "Escape" && infoModal' in app_js
     assert 'State.activeTab === "new-audit" && screen5' in app_js
     assert "file.size >= 1024 ? `${(file.size / 1024).toFixed(1)} KB` : `${file.size} B`" in app_js
+    assert "pointer-events:none" in app_js
 
     css = Path("static/css/workflow-steps.css").read_text(encoding="utf-8")
     assert ".lifecycle-step:not(.active) .l-step-label" in css

@@ -7326,7 +7326,7 @@ function showPdfDownloadStatus(message, kind = "info") {
     toast.id = "avPdfToast";
     toast.setAttribute("role", "status");
     toast.setAttribute("aria-live", "polite");
-    toast.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:9999;padding:10px 16px;border-radius:8px;font-size:0.84rem;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,0.14);max-width:420px;transition:opacity 0.2s;";
+    toast.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:9999;pointer-events:none;padding:10px 16px;border-radius:8px;font-size:0.84rem;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,0.14);max-width:420px;transition:opacity 0.2s;";
     document.body.appendChild(toast);
   }
   if (_pdfToastTimer) clearTimeout(_pdfToastTimer);
@@ -7344,10 +7344,14 @@ function showPdfDownloadStatus(message, kind = "info") {
     toast.style.border = "1px solid #cbd5e1";
     toast.style.color = "#334155";
   }
+  toast.style.display = "block";
   toast.style.opacity = "1";
   if (kind !== "info") {
     _pdfToastTimer = setTimeout(() => {
       toast.style.opacity = "0";
+      setTimeout(() => {
+        if (toast.style.opacity === "0") toast.style.display = "none";
+      }, 220);
     }, 4500);
   }
 }
