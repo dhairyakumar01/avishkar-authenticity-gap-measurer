@@ -2924,12 +2924,136 @@ def get_controlled_knockouts(session_id: Optional[str] = None) -> Optional[Dict[
     }
 
 
+def start_m4_evaluation_async(
+    session_id: str,
+    target_column: str,
+    classifier_family: str = "RandomForest",
+    positive_label: Any = None,
+    test_size: float = 0.2,
+    random_state: int = 42,
+    provenance_metadata: Optional[Dict[str, Any]] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """
+    Execute an ad-hoc Module 4 TRTR/TSTR evaluation on a single daemon thread
+    sharing _AUDIT_RUN_LOCK so Render Free Tier never hits 502 timeouts or double-OOM.
+    Poll GET /api/audit/status?session_id=... until lifecycle_state is COMPLETED or FAILED.
+    """
+    global _ACTIVE_ASYNC_AUDIT_SESSION
+    session = get_session(session_id)
+    if not session:
+        return 404, {"error": True, "message": f"Session '{session_id}' not found."}
+    real_df = session.get("harmonized_real_df") if session.get("harmonized_real_df") is not None else session.get("real_df")
+    synth_df = session.get("harmonized_synth_df") if session.get("harmonized_synth_df") is not None else session.get("synth_df")
+    if real_df is None or synth_df is None:
+        return 400, {"error": True, "message": "Datasets not loaded for this session."}
+
+    with _AUDIT_RUN_LOCK:
+        if _ACTIVE_ASYNC_AUDIT_SESSION is not None:
+            return 409, {
+                "error": True,
+                "message": "Another audit or model evaluation is currently running. Please wait for it to finish and retry.",
+            }
+        _ACTIVE_ASYNC_AUDIT_SESSION = session_id
+
+    prev_progress = dict(session.get("progress") or {})
+    prev_mods = dict(prev_progress.get("modules") or {})
+    prev_mods["predictive_performance"] = "running"
+    session["lifecycle_state"] = "RUNNING"
+    session["status"] = "running"
+    session["error_message"] = None
+    session["progress"] = {
+        "stage": f"Evaluating TRTR & TSTR predictive utility for '{target_column}'...",
+        "pct": 75,
+        "modules": prev_mods,
+    }
+
+    def _worker() -> None:
+        global _ACTIVE_ASYNC_AUDIT_SESSION
+        try:
+            with pin_session(session_id):
+                res = _run_utility_evaluation(
+                    real_df,
+                    synth_df,
+                    target_column=target_column,
+                    upstream_report=session.get("primary_report"),
+                    classifier_family=classifier_family,
+                    positive_label=positive_label,
+                    test_size=test_size,
+                    random_state=random_state,
+                    provenance_metadata=provenance_metadata,
+                    dataset_name=session.get("name") or session_id,
+                )
+                if res.get("error_type") == "invalid_classifier_family":
+                    raise ValueError(res.get("message") or "Invalid classifier family.")
+                session["utility_results"] = res
+                if session.get("type") != "benchmark":
+                    cfg = session.setdefault("config", {})
+                    if isinstance(cfg, dict):
+                        cfg["target_column"] = target_column
+                        if res.get("positive_class") is not None:
+                            cfg["positive_label"] = res.get("positive_class")
+                        elif positive_label is not None:
+                            cfg["positive_label"] = positive_label
+                r_stat = str(res.get("status") or "completed").lower()
+                prev_mods["predictive_performance"] = (
+                    r_stat if r_stat in ("completed", "ineligible", "skipped", "failed") else "completed"
+                )
+                session["status"] = "completed"
+                session["lifecycle_state"] = "COMPLETED"
+                session["progress"] = {
+                    "stage": f"Module 4 evaluation finished ({r_stat}).",
+                    "pct": 100,
+                    "modules": prev_mods,
+                }
+                if session.get("type") != "benchmark":
+                    persist_audit_session(session_id)
+        except Exception as exc:
+            prev_mods["predictive_performance"] = "failed"
+            session["status"] = "failed"
+            session["lifecycle_state"] = "FAILED"
+            session["error_message"] = str(exc)
+            session["progress"] = {
+                "stage": f"Module 4 evaluation failed: {exc}",
+                "pct": 100,
+                "modules": prev_mods,
+            }
+        finally:
+            with _AUDIT_RUN_LOCK:
+                if _ACTIVE_ASYNC_AUDIT_SESSION == session_id:
+                    _ACTIVE_ASYNC_AUDIT_SESSION = None
+
+    thread = threading.Thread(target=_worker, name=f"avishkar-m4-{session_id}", daemon=True)
+    try:
+        thread.start()
+    except Exception:
+        with _AUDIT_RUN_LOCK:
+            if _ACTIVE_ASYNC_AUDIT_SESSION == session_id:
+                _ACTIVE_ASYNC_AUDIT_SESSION = None
+        raise
+
+    return 202, {
+        "status": "running",
+        "lifecycle_state": "RUNNING",
+        "session_id": session_id,
+        "async": True,
+        "progress": session["progress"],
+    }
+
+
 def get_utility_results(session_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """Return predictive utility evaluation benchmark or custom data."""
+    """Return predictive utility evaluation benchmark or custom data without spurious 404 on pending sessions."""
     session = get_session(session_id)
     if not session:
         return {"has_active_audit": False, "status": "empty"}
-    return session.get("utility_results")
+    res = session.get("utility_results")
+    if res is None:
+        return {
+            "has_active_audit": False,
+            "status": "pending",
+            "session_id": session["id"],
+            "reason": "Audit has not been run yet for this session. Run the audit or select a binary target column above to evaluate TRTR vs TSTR.",
+        }
+    return res
 
 
 def get_global_fidelity_summary(session_id: Optional[str] = None) -> Optional[Dict[str, Any]]:

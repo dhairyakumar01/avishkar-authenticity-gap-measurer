@@ -778,6 +778,19 @@ def evaluate_downstream_utility():
         except ValueError as param_err:
             return jsonify({"error": True, "message": str(param_err)}), 400
         provenance_metadata = payload.get("provenance_metadata")
+        async_mode = bool(payload.get("async_mode", False))
+
+        if async_mode:
+            status_code, async_res = services.start_m4_evaluation_async(
+                session_id=session_id,
+                target_column=target_col,
+                classifier_family=classifier_family,
+                positive_label=positive_label,
+                test_size=test_size,
+                random_state=random_state,
+                provenance_metadata=provenance_metadata,
+            )
+            return jsonify(async_res), status_code
 
         local_report = session.get("primary_report")
         res = services._run_utility_evaluation(

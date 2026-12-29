@@ -5,7 +5,7 @@
  * and comprehensive scientific audit exploration.
  */
 
-import { API } from "./api.js?v=20261229d";
+import { API } from "./api.js?v=20261229e";
 import { State } from "./state.js";
 import { renderLocalGapsTable, openDrawer, closeDrawer, formatPValue } from "./components.js";
 import { initGfiRedesign, refreshGfiRedesign } from "./gfi-enhancements.js";
@@ -3050,12 +3050,28 @@ async function handleRunAudit() {
     const modStates = finalProgress?.modules || {};
     const doneMods = Object.values(modStates).filter((s) => s === "completed").length;
     const skipMods = Object.values(modStates).filter((s) => s === "skipped" || s === "ineligible").length;
+    const failedModEntries = Object.entries(modStates).filter(([, s]) => s === "failed");
     const successSub = document.getElementById("s4SuccessSub");
+    const modNameMap = {
+      statistical_similarity: "Statistical Similarity (M1)",
+      missing_patterns: "Missing Patterns (M2)",
+      authenticity_gaps: "Authenticity Gaps (M3)",
+      predictive_performance: "Predictive Performance (M4)",
+    };
     if (successSub) {
-      const skipNote = skipMods > 0 ? `, ${skipMods} skipped` : "";
-      successSub.textContent = `${doneMods} module${doneMods === 1 ? "" : "s"} completed${skipNote} in ${totalElapsed.toFixed(1)}s. Results are saved and ready to review.`;
+      const skipNote = skipMods > 0 ? `, ${skipMods} skipped/ineligible` : "";
+      if (failedModEntries.length > 0) {
+        const failNames = failedModEntries.map(([k]) => modNameMap[k] || k).join(", ");
+        successSub.textContent = `${doneMods} module${doneMods === 1 ? "" : "s"} completed, ${failedModEntries.length} failed (${failNames})${skipNote} in ${totalElapsed.toFixed(1)}s. Open the failed tab to review the error.`;
+      } else {
+        successSub.textContent = `${doneMods} module${doneMods === 1 ? "" : "s"} completed${skipNote} in ${totalElapsed.toFixed(1)}s. Results are saved and ready to review.`;
+      }
     }
-    if (subEl) subEl.textContent = "All applicable audit modules finished. Review your findings in Step 5.";
+    if (subEl) {
+      subEl.textContent = failedModEntries.length > 0
+        ? "Completed with partial module failure(s). Review module statuses before interpreting results."
+        : "All applicable audit modules finished. Review your findings in Step 5.";
+    }
     successBanner?.classList.remove("hidden");
   } catch (err) {
     clearInterval(elapsedTimer);
@@ -3109,7 +3125,20 @@ function resetNewAuditWorkspace() {
   State.uploadWorkspace.hfFilePath = null;
   State.uploadWorkspace.ingestResult = null;
   State.uploadWorkspace.columnMapping = {};
+  State.globalFidelityReport = null;
+  State.localRealityCoverageData = null;
+  State.authenticityGapData = null;
   State.lastAuditOutcome = null;
+
+  // Clear Step 4 target and positive-class selectors so previous dataset config never leaks
+  const _rstTarget = document.getElementById("cfgTargetColumn");
+  if (_rstTarget) _rstTarget.innerHTML = `<option value="">— None (skip predictive performance comparison) —</option>`;
+  const _rstPosWrap = document.getElementById("cfgPositiveLabelWrap");
+  if (_rstPosWrap) { _rstPosWrap.style.display = "none"; _rstPosWrap.dataset.needsExplicit = "false"; _rstPosWrap.dataset.reqKey = ""; }
+  const _rstPosSel = document.getElementById("cfgPositiveLabel");
+  if (_rstPosSel) _rstPosSel.innerHTML = `<option value="">-- Select positive class --</option>`;
+  const _rstPosHint = document.getElementById("cfgPositiveLabelHint");
+  if (_rstPosHint) _rstPosHint.textContent = "";
 
   State.workflow.currentScreen = 1;
   State.workflow.maxUnlockedScreen = 1;
@@ -3967,12 +3996,16 @@ export function initGlobalFidelity() {
   }
 }
 
+let _gfiLoadSeq = 0;
+
 export async function loadGlobalFidelityDashboard(sessionId = "benchmark") {
   const panel = document.getElementById("panel-global-fidelity");
   if (!panel) return;
+  const loadSeq = ++_gfiLoadSeq;
 
   try {
     const report = await API.getGlobalFidelitySummary(sessionId);
+    if (loadSeq !== _gfiLoadSeq) return;
     if (!report || report.error) {
       throw new Error(report?.message || report?.error || "Failed to load Global Fidelity analytical metrics.");
     }
@@ -4006,8 +4039,8 @@ export async function loadGlobalFidelityDashboard(sessionId = "benchmark") {
     console.error("Failed to load Global Fidelity dashboard:", err);
 
     const limitationAlert = document.getElementById("gfiLimitationAlert");
-    if (limitationAlert) {
-      limitationAlert.innerHTML = `<strong>Error loading Global Fidelity:</strong> ${err.message || "Failed to load analytical metrics."}`;
+    if (limitationAlert && loadSeq === _gfiLoadSeq) {
+      limitationAlert.innerHTML = `<strong>Error loading Global Fidelity:</strong> ${escapeHtml(err.message || "Failed to load analytical metrics.")}`;
     }
   }
 }
@@ -6521,7 +6554,10 @@ async function populatePositiveLabelSelect(sessionId, column, wrapEl, selectEl, 
   }
 }
 
+let _mod4LoadSeq = 0;
+
 export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
+  const loadSeq = ++_mod4LoadSeq;
   const datasetSelect = document.getElementById("mod4DatasetSelect");
   if (datasetSelect) {
     datasetSelect.innerHTML = "";
@@ -6568,6 +6604,7 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
 
   try {
     const res = await API.getControlledUtility(sessionId);
+    if (loadSeq !== _mod4LoadSeq) return;
     if (typeof renderUtilityChart === "function") {
       renderUtilityChart("utilityChartCanvasMod4", res);
     }
@@ -6778,7 +6815,7 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
             const origText = evalBtn.textContent;
             evalBtn.textContent = "Evaluating...";
             try {
-              const payload = { session_id: activeSid, target_column: chosenTarget };
+              const payload = { session_id: activeSid, target_column: chosenTarget, async_mode: true };
               if (chosenPosLabel !== null) payload.positive_label = chosenPosLabel;
               const resp = await fetch("/api/downstream-utility/evaluate", {
                 method: "POST",
@@ -6787,6 +6824,29 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
               });
               const data = await resp.json().catch(() => ({}));
               if (!resp.ok) throw new Error(data.message || `HTTP ${resp.status}`);
+              if (data && (data.lifecycle_state === "RUNNING" || data.status === "running")) {
+                let pollErrors = 0;
+                while (true) {
+                  await new Promise((resolve) => setTimeout(resolve, 1200));
+                  let st = null;
+                  try {
+                    st = await API.getAuditStatus(activeSid);
+                    pollErrors = 0;
+                  } catch (pErr) {
+                    pollErrors += 1;
+                    if (pollErrors >= 5) throw new Error(`Lost connection while evaluating: ${pErr.message}`);
+                    continue;
+                  }
+                  const lc = String(st?.lifecycle_state || "").toUpperCase();
+                  if (lc === "COMPLETED" || st?.status === "completed") break;
+                  if (lc === "FAILED" || st?.status === "failed") {
+                    throw new Error(st?.error_message || st?.progress?.stage || "Module 4 evaluation failed.");
+                  }
+                  if (st?.status === "not_found") {
+                    throw new Error("Session was not found on the server (it may have restarted).");
+                  }
+                }
+              }
               await loadDownstreamUtilityTab(activeSid);
             } catch (err) {
               if (failBanner) {

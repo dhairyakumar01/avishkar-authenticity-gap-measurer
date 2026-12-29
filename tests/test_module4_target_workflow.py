@@ -138,3 +138,77 @@ def test_module4_frontend_listeners_and_positive_label_wiring():
     assert "positive_label: positiveLabel" in app_js
     assert "is_binary_candidate === true" in app_js
     assert "switchActiveAuditSession(chosenSid)" in app_js
+    assert "const loadSeq = ++_gfiLoadSeq;" in app_js
+    assert "const loadSeq = ++_mod4LoadSeq;" in app_js
+    assert "Completed with partial module failure(s)" in app_js
+    assert "async_mode: true" in app_js
+
+
+def test_a_b_c_a_switching_pending_200_and_async_m4_evaluate(tmp_path):
+    import time
+    from authenticity_gap.web import services
+
+    rng = np.random.default_rng(31)
+    n = 150
+    x1 = rng.normal(size=n)
+    x2 = rng.normal(size=n)
+    real_a = pd.DataFrame({"x1": x1, "x2": x2, "outcome_a": np.where(x1 > 0, "pos", "neg")})
+    synth_a = real_a.copy()
+    synth_a["x1"] = synth_a["x1"] + rng.normal(0, 0.05, size=n)
+    synth_a["x2"] = synth_a["x2"] + rng.normal(0, 0.05, size=n)
+
+    real_b = pd.DataFrame({"z1": rng.normal(size=n), "grade": rng.choice(["A", "B", "C", "D"], size=n)})
+    synth_b = real_b.copy()
+    synth_b["z1"] = synth_b["z1"] + rng.normal(0, 0.05, size=n)
+
+    real_c = pd.DataFrame({"c1": rng.normal(size=n), "c2": rng.choice(["U", "V"], size=n)})
+    synth_c = real_c.copy()
+    synth_c["c1"] = synth_c["c1"] + rng.normal(0, 0.05, size=n)
+
+    app = create_app({"TESTING": True, "HISTORY_DIR": str(tmp_path)})
+    cl = app.test_client()
+    sid_a = _upload(cl, real_a, synth_a, "switch_A")
+    sid_b = _upload(cl, real_b, synth_b, "switch_B")
+    sid_c = _upload(cl, real_c, synth_c, "switch_C")
+
+    # Pending session returns 200 status='pending' (no spurious 404)
+    pend = cl.get(f"/api/controlled-experiments/utility?session_id={sid_a}")
+    assert pend.status_code == 200
+    assert pend.get_json()["status"] == "pending"
+
+    # Run A (unsupervised first) -> B (multiclass ineligible) -> C (unsupervised skipped) -> back to A (async M4 TRTR+TSTR)
+    assert cl.post("/api/audit/run", json={"session_id": sid_a, "max_dimension": 1}).status_code == 200
+    assert cl.post("/api/audit/run", json={"session_id": sid_b, "max_dimension": 1, "target_column": "grade"}).status_code == 200
+    assert cl.post("/api/audit/run", json={"session_id": sid_c, "max_dimension": 1}).status_code == 200
+
+    assert cl.get(f"/api/controlled-experiments/utility?session_id={sid_b}").get_json()["status"] == "ineligible"
+    assert cl.get(f"/api/controlled-experiments/utility?session_id={sid_c}").get_json()["status"] == "skipped"
+
+    # Switch back to A and run ad-hoc async M4 TRTR/TSTR evaluation
+    assert cl.post(f"/api/audit/switch/{sid_a}").status_code == 200
+    ev = cl.post(
+        "/api/downstream-utility/evaluate",
+        json={"session_id": sid_a, "target_column": "outcome_a", "positive_label": "pos", "async_mode": True},
+    )
+    assert ev.status_code == 202
+    deadline = time.monotonic() + 30.0
+    final_st = None
+    while time.monotonic() < deadline:
+        sj = cl.get(f"/api/audit/status?session_id={sid_a}").get_json()
+        if sj["lifecycle_state"] in ("COMPLETED", "FAILED"):
+            final_st = sj
+            break
+        time.sleep(0.1)
+    assert final_st is not None and final_st["lifecycle_state"] == "COMPLETED"
+    assert services._ACTIVE_ASYNC_AUDIT_SESSION is None
+
+    u_a = cl.get(f"/api/controlled-experiments/utility?session_id={sid_a}").get_json()
+    assert u_a["status"] == "completed"
+    assert u_a["target_column"] == "outcome_a"
+    assert u_a["positive_class"] == "pos"
+    assert u_a["trtr_baseline"]["macro_f1"] is not None
+    assert u_a["tstr_synthetic"]["macro_f1"] is not None
+    # M1-M3 on A remain intact and B/C remain completely isolated
+    assert cl.get(f"/api/global-fidelity/summary?session_id={sid_a}").status_code == 200
+    assert cl.get(f"/api/controlled-experiments/utility?session_id={sid_b}").get_json()["target_column"] == "grade"
+    assert cl.get(f"/api/controlled-experiments/utility?session_id={sid_c}").get_json().get("target_column") is None
