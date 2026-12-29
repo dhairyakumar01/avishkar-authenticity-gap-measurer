@@ -72,17 +72,72 @@ def audit_test_set_isolation(
     warnings: List[str] = []
     limitation_note: Optional[str] = None
 
-    # 1. Exact Record Overlap Evaluation (collision-resistant canonical tuple signatures)
+    # 1. Exact Record Overlap Evaluation (vectorized hash pre-filter + collision-resistant canonical confirmation)
     cols = [c for c in common_columns if c in df_synthetic.columns and c in df_real_test.columns]
     exact_count = 0
     overlap_ratio = 0.0
 
     if cols and not df_real_test.empty and not df_synthetic.empty:
-        synth_sigs = set(_row_signatures(df_synthetic[cols]))
-        test_sigs = set(_row_signatures(df_real_test[cols]))
-        overlap_sigs = synth_sigs.intersection(test_sigs)
-        exact_count = len(overlap_sigs)
-        overlap_ratio = exact_count / max(1, len(test_sigs))
+        # Build canonical 64-bit hashes column-by-column without materializing all rows as Python tuple trees.
+        # Matches _canonical_cell_value semantics: missing -> sentinel, bool separate from int, 1 == 1.0.
+        def _canonical_col_series(s: pd.Series) -> pd.Series:
+            if pd.api.types.is_bool_dtype(s):
+                return s.map(lambda v: "__MISSING__" if pd.isna(v) else ("__BOOL__T" if bool(v) else "__BOOL__F"))
+            if pd.api.types.is_numeric_dtype(s):
+                out = s.astype(object)
+                return out.map(
+                    lambda v: "__MISSING__"
+                    if pd.isna(v)
+                    else (f"__NUM__{int(v)}" if (isinstance(v, (int, np.integer)) or (np.isfinite(float(v)) and float(v).is_integer())) else f"__NUM__{float(v)!r}")
+                )
+            return s.map(
+                lambda v: "__MISSING__"
+                if pd.isna(v)
+                else (
+                    "__BOOL__T" if (isinstance(v, (bool, np.bool_)) and bool(v))
+                    else "__BOOL__F" if isinstance(v, (bool, np.bool_))
+                    else (
+                        f"__NUM__{int(v)}" if (isinstance(v, (int, np.integer)) or (isinstance(v, (float, np.floating)) and np.isfinite(float(v)) and float(v).is_integer()))
+                        else f"__NUM__{float(v)!r}" if isinstance(v, (float, np.floating))
+                        else (f"__STR__{v}" if isinstance(v, str) else f"{type(v).__name__}:{v!r}")
+                    )
+                )
+            )
+
+        n_s = len(df_synthetic)
+        n_t = len(df_real_test)
+        synth_h = np.zeros(n_s, dtype=np.uint64)
+        test_h = np.zeros(n_t, dtype=np.uint64)
+        _mix = np.uint64(0x9E3779B97F4A7C15)
+        with np.errstate(over="ignore"):
+            for col in cols:
+                sh = pd.util.hash_pandas_object(_canonical_col_series(df_synthetic[col]), index=False).to_numpy(dtype=np.uint64)
+                th = pd.util.hash_pandas_object(_canonical_col_series(df_real_test[col]), index=False).to_numpy(dtype=np.uint64)
+                synth_h = (synth_h * _mix) ^ sh
+                test_h = (test_h * _mix) ^ th
+
+        test_hash_set = set(test_h.tolist())
+        cand_s_pos = [i for i, h in enumerate(synth_h.tolist()) if h in test_hash_set]
+        if cand_s_pos:
+            cand_hashes = set(synth_h[cand_s_pos].tolist())
+            cand_t_pos = [i for i, h in enumerate(test_h.tolist()) if h in cand_hashes]
+            # Exact collision-resistant canonical tuple confirmation strictly on hash-matched rows
+            synth_sigs = set(_row_signatures(df_synthetic.iloc[cand_s_pos][cols]))
+            test_sigs_cand = set(_row_signatures(df_real_test.iloc[cand_t_pos][cols]))
+            exact_count = len(synth_sigs.intersection(test_sigs_cand))
+        else:
+            exact_count = 0
+
+        # Denominator matches prior semantics: count of unique canonical rows in held-out test set
+        if exact_count > 0:
+            if len(test_hash_set) == n_t:
+                unique_test_count = n_t
+            else:
+                # Only resolve duplicate hashes when hashes actually collide inside test set
+                unique_test_count = len(set(_row_signatures(df_real_test[cols])))
+            overlap_ratio = exact_count / max(1, unique_test_count)
+        else:
+            overlap_ratio = 0.0
 
     # 2. Upstream Generator Provenance Checks
     generator_split_isolated: Optional[bool] = None

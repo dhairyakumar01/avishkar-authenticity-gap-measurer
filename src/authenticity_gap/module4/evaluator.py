@@ -245,8 +245,12 @@ class Module4Evaluator:
         # 1B. Drop rows with missing target labels explicitly (never coerce NaN to negative class)
         n_real_null_target = int(df_real[target_col].isna().sum())
         n_synth_null_target = int(df_synth[target_col].isna().sum())
-        df_real = df_real[df_real[target_col].notna()].copy() if n_real_null_target > 0 else df_real.copy()
-        df_synth = df_synth[df_synth[target_col].notna()].copy() if n_synth_null_target > 0 else df_synth.copy()
+        if n_real_null_target > 0:
+            df_real = df_real[df_real[target_col].notna()].copy()
+        if n_synth_null_target > 0:
+            df_synth = df_synth[df_synth[target_col].notna()].copy()
+        elif target_norm_note:
+            df_synth = df_synth.copy()
         if n_real_null_target > 0:
             msg = f"Excluded {n_real_null_target} real row(s) with missing target '{target_col}' before splitting and evaluation."
             validation_warnings.append(msg)
@@ -330,44 +334,12 @@ class Module4Evaluator:
         for w in provenance_result.warnings:
             validation_warnings.append(f"Provenance: {w}")
 
-        # 4. Independent Preprocessing Pipelines (shared validated schema; fitted strictly on each train split)
+        # 4. Independent Preprocessing Pipelines & Model Training (sequential to halve peak RAM on 512 MB hosts)
         scale_numeric = clf_family == "LogisticRegression"
-        prep_real = IndependentDataPreprocessor(
-            predictor_columns=predictor_cols,
-            numerical_columns=list(shared_num_cols),
-            categorical_columns=list(shared_cat_cols),
-            scale_numeric=scale_numeric,
-        )
-        X_real_train_proc = prep_real.fit_transform(df_real_train)
-        X_real_test_proc = prep_real.transform(df_real_test)
         y_real_train = df_real_train[target_col].to_numpy()
         y_real_test = df_real_test[target_col].to_numpy()
-
-        prep_synth = IndependentDataPreprocessor(
-            predictor_columns=predictor_cols,
-            numerical_columns=list(shared_num_cols),
-            categorical_columns=list(shared_cat_cols),
-            scale_numeric=scale_numeric,
-        )
-        X_synth_train_proc = prep_synth.fit_transform(df_synth)
-        X_synth_test_proc = prep_synth.transform(df_real_test)
         y_synth_train = df_synth[target_col].to_numpy()
 
-        # 5. Model Training (Comparable Estimators — no silent fallback)
-        clf_real = instantiate_classifier(
-            clf_family, self.config.classifier_params, self.config.random_state
-        )
-        clf_synth = instantiate_classifier(
-            clf_family, self.config.classifier_params, self.config.random_state
-        )
-
-        trainer_real = ExperimentTrainer("Real-Trained", clf_real)
-        trainer_synth = ExperimentTrainer("Synthetic-Trained", clf_synth)
-
-        trainer_real.fit(X_real_train_proc, y_real_train)
-        trainer_synth.fit(X_synth_train_proc, y_synth_train)
-
-        # 6. Overall Held-Out Real Test Predictions & Probabilities
         def _positive_proba(trainer: ExperimentTrainer, X: np.ndarray) -> Optional[np.ndarray]:
             probs = trainer.predict_proba(X)
             if probs is None or trainer.classes_ is None:
@@ -378,10 +350,43 @@ class Module4Evaluator:
             matching = [i for i, c in enumerate(classes_list) if str(c) == str(pos_label)]
             return probs[:, matching[0]] if matching else None
 
+        # 4a/5a. Real-Trained (TRTR): preprocess, fit, predict, then immediately free matrices
+        prep_real = IndependentDataPreprocessor(
+            predictor_columns=predictor_cols,
+            numerical_columns=list(shared_num_cols),
+            categorical_columns=list(shared_cat_cols),
+            scale_numeric=scale_numeric,
+        )
+        X_real_train_proc = prep_real.fit_transform(df_real_train)
+        clf_real = instantiate_classifier(
+            clf_family, self.config.classifier_params, self.config.random_state
+        )
+        trainer_real = ExperimentTrainer("Real-Trained", clf_real)
+        trainer_real.fit(X_real_train_proc, y_real_train)
+        del X_real_train_proc
+        X_real_test_proc = prep_real.transform(df_real_test)
         y_pred_real = trainer_real.predict(X_real_test_proc)
-        y_pred_synth = trainer_synth.predict(X_synth_test_proc)
         y_score_real = _positive_proba(trainer_real, X_real_test_proc)
+        del X_real_test_proc
+
+        # 4b/5b. Synthetic-Trained (TSTR): preprocess, fit, predict, then immediately free matrices
+        prep_synth = IndependentDataPreprocessor(
+            predictor_columns=predictor_cols,
+            numerical_columns=list(shared_num_cols),
+            categorical_columns=list(shared_cat_cols),
+            scale_numeric=scale_numeric,
+        )
+        X_synth_train_proc = prep_synth.fit_transform(df_synth)
+        clf_synth = instantiate_classifier(
+            clf_family, self.config.classifier_params, self.config.random_state
+        )
+        trainer_synth = ExperimentTrainer("Synthetic-Trained", clf_synth)
+        trainer_synth.fit(X_synth_train_proc, y_synth_train)
+        del X_synth_train_proc
+        X_synth_test_proc = prep_synth.transform(df_real_test)
+        y_pred_synth = trainer_synth.predict(X_synth_test_proc)
         y_score_synth = _positive_proba(trainer_synth, X_synth_test_proc)
+        del X_synth_test_proc
 
         overall_real_metrics, raw_real = _calculate_metric_score_with_raw(
             y_real_test, y_pred_real, pos_label, y_score=y_score_real

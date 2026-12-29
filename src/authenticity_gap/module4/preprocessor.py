@@ -73,9 +73,11 @@ class IndependentDataPreprocessor:
             transformers.append(("num", num_pipeline, self.numerical_columns))
 
         if self.categorical_columns:
+            # RandomForest internally casts to float32 anyway; keep float64 for scaled linear models
+            enc_dtype = np.float64 if self.scale_numeric else np.float32
             cat_pipeline = Pipeline(steps=[
                 ("imputer", SimpleImputer(strategy="most_frequent")),
-                ("encoder", OneHotEncoder(handle_unknown="ignore", sparse_output=False))
+                ("encoder", OneHotEncoder(handle_unknown="ignore", sparse_output=False, dtype=enc_dtype))
             ])
             transformers.append(("cat", cat_pipeline, self.categorical_columns))
 
@@ -86,14 +88,11 @@ class IndependentDataPreprocessor:
         Fit preprocessing strictly on training partition features.
         Zero test-set information is observed.
         """
-        # Ensure only predictor columns are selected
-        X_sub = X[self.predictor_columns].copy()
+        X_sub = X[self.predictor_columns]
 
-        # Build pipeline
         self.pipeline = self._build_pipeline()
         self.pipeline.fit(X_sub)
 
-        # Retrieve feature names if available
         try:
             self.feature_names_ = list(self.pipeline.get_feature_names_out())
         except Exception:
@@ -110,9 +109,18 @@ class IndependentDataPreprocessor:
         if not self.is_fitted or self.pipeline is None:
             raise RuntimeError("Preprocessor must be fitted before transforming data.")
 
-        X_sub = X[self.predictor_columns].copy()
-        return self.pipeline.transform(X_sub)
+        return self.pipeline.transform(X[self.predictor_columns])
 
     def fit_transform(self, X: pd.DataFrame) -> np.ndarray:
-        """Fit on training data and return transformed representation."""
-        return self.fit(X).transform(X)
+        """Fit on training data and return transformed representation in one pass."""
+        X_sub = X[self.predictor_columns]
+        self.pipeline = self._build_pipeline()
+        Xt = self.pipeline.fit_transform(X_sub)
+        if not self.scale_numeric and getattr(Xt, "dtype", None) != np.float32:
+            Xt = Xt.astype(np.float32, copy=False)
+        try:
+            self.feature_names_ = list(self.pipeline.get_feature_names_out())
+        except Exception:
+            self.feature_names_ = [f"feat_{i}" for i in range(Xt.shape[1])]
+        self.is_fitted = True
+        return Xt

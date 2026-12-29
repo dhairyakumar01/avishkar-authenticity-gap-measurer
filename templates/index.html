@@ -1733,6 +1733,15 @@
                         <option value="">&mdash; None (skip predictive performance comparison) &mdash;</option>
                       </select>
                       <div class="s4-field-hint">Select an outcome column to evaluate TRTR vs. TSTR predictive utility.</div>
+                      <div id="cfgPositiveLabelWrap" style="display: none; margin-top: 8px;">
+                        <label for="cfgPositiveLabel" class="s4-field-label">
+                          <span>Positive Class</span>
+                        </label>
+                        <select id="cfgPositiveLabel" class="s4-select">
+                          <option value="">-- Select positive class --</option>
+                        </select>
+                        <div id="cfgPositiveLabelHint" class="s4-field-hint"></div>
+                      </div>
                     </div>
 
                     <div class="s4-meta-chips">
@@ -2900,6 +2909,6 @@
   </div>
 
   <!-- Main ES6 Application Orchestration -->
-  <script type="module" src="/static/js/app.js?v=20261229c"></script>
+  <script type="module" src="/static/js/app.js?v=20261229d"></script>
 </body>
 </html>

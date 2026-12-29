@@ -1710,6 +1710,12 @@ def execute_audit_analysis(
             )
 
         _mod_states["missing_patterns"] = "completed"
+        # Free discovery partition before M4 preprocessing/training to reduce peak RAM on 512 MB hosts
+        import gc as _gc_m4
+        _n_disc_rows = int(len(real_discovery))
+        _n_candidates = int(len(candidates))
+        del real_discovery, candidates
+        _gc_m4.collect()
         # 5. Optional Downstream Utility Evaluation (isolated so M4 failure does not discard M1-M3)
         utility_data = None
         if target_column:
@@ -1756,7 +1762,7 @@ def execute_audit_analysis(
         primary_rep_dict = local_report.to_dict()
         primary_rep_dict["evaluation_mode"] = evaluation_mode
         primary_rep_dict["is_independent_confirmation"] = is_independent_confirmation
-        primary_rep_dict["discovery_row_count"] = int(len(real_discovery))
+        primary_rep_dict["discovery_row_count"] = _n_disc_rows
         primary_rep_dict["confirmation_row_count"] = int(len(real_confirmation))
         primary_rep_dict["split_ratio"] = split_ratio_label
         primary_rep_dict["split_random_state"] = 42 if is_independent_confirmation else None
@@ -1778,7 +1784,7 @@ def execute_audit_analysis(
         lrc_findings["status"] = "Completed"
         lrc_findings["evaluation_mode"] = evaluation_mode
         lrc_findings["is_independent_confirmation"] = is_independent_confirmation
-        lrc_findings["discovery_row_count"] = int(len(real_discovery))
+        lrc_findings["discovery_row_count"] = _n_disc_rows
         lrc_findings["confirmation_row_count"] = int(len(real_confirmation))
         lrc_findings["split_ratio"] = split_ratio_label
         session["local_reality_coverage_cache"] = lrc_findings
@@ -1801,7 +1807,7 @@ def execute_audit_analysis(
         agq_findings["has_active_audit"] = True
         agq_findings["evaluation_mode"] = evaluation_mode
         agq_findings["is_independent_confirmation"] = is_independent_confirmation
-        agq_findings["discovery_row_count"] = int(len(real_discovery))
+        agq_findings["discovery_row_count"] = _n_disc_rows
         agq_findings["confirmation_row_count"] = int(len(real_confirmation))
         agq_findings["split_ratio"] = split_ratio_label
         session["gap_quantification_cache"] = agq_findings
@@ -1841,7 +1847,7 @@ def execute_audit_analysis(
         return {
             "status": "completed",
             "lifecycle_state": "COMPLETED",
-            "evaluated_subgroups": len(candidates),
+            "evaluated_subgroups": _n_candidates,
             "progress": session["progress"],
             "kpis": get_overview_kpis(session_id),
         }
@@ -3079,8 +3085,8 @@ def get_data_profiles(session_id: Optional[str] = None) -> Dict[str, Any]:
     if not session:
         return {"has_active_audit": False, "status": "empty", "error": "No active session"}
 
-    real_df = session.get("real_df")
-    synth_df = session.get("synth_df")
+    real_df = session.get("harmonized_real_df") if session.get("harmonized_real_df") is not None else session.get("real_df")
+    synth_df = session.get("harmonized_synth_df") if session.get("harmonized_synth_df") is not None else session.get("synth_df")
     train_df = session.get("train_df")
 
     if real_df is None or synth_df is None:
@@ -3091,12 +3097,17 @@ def get_data_profiles(session_id: Optional[str] = None) -> Dict[str, Any]:
 
     schema_rows = []
     for col in real_df.columns:
+        r_uniq = int(real_df[col].nunique(dropna=True))
+        in_synth = col in synth_df.columns
+        s_uniq = int(synth_df[col].nunique(dropna=True)) if in_synth else 0
         schema_rows.append({
             "column": col,
             "train_type": str(train_df[col].dtype) if train_df is not None and col in train_df else "N/A",
             "holdout_type": str(real_df[col].dtype),
-            "synth_type": str(synth_df[col].dtype) if col in synth_df else "N/A",
-            "unique_values_train": int(real_df[col].nunique()),
+            "synth_type": str(synth_df[col].dtype) if in_synth else "N/A",
+            "unique_values_train": r_uniq,
+            "unique_values_synth": s_uniq,
+            "is_binary_candidate": bool(in_synth and r_uniq == 2 and s_uniq == 2),
         })
 
     return {

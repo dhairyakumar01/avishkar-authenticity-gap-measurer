@@ -5,7 +5,7 @@
  * and comprehensive scientific audit exploration.
  */
 
-import { API } from "./api.js?v=20261229c";
+import { API } from "./api.js?v=20261229d";
 import { State } from "./state.js";
 import { renderLocalGapsTable, openDrawer, closeDrawer, formatPValue } from "./components.js";
 import { initGfiRedesign, refreshGfiRedesign } from "./gfi-enhancements.js";
@@ -1758,13 +1758,37 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
   renderDataPreviewTable("previewRealHead", "previewRealBody", res.real_preview);
   renderDataPreviewTable("previewSynthHead", "previewSynthBody", res.synth_preview);
 
-  // Populate Downstream Target Column Selector for Screen 4
+  // Populate Downstream Target Column Selector for Screen 4 (XSS-safe + reset stale positive class)
   const targetSelect = document.getElementById("cfgTargetColumn");
+  const cfgPosWrap = document.getElementById("cfgPositiveLabelWrap");
+  const cfgPosSel = document.getElementById("cfgPositiveLabel");
+  const cfgPosHint = document.getElementById("cfgPositiveLabelHint");
+  if (cfgPosWrap) {
+    cfgPosWrap.style.display = "none";
+    cfgPosWrap.dataset.needsExplicit = "false";
+    cfgPosWrap.dataset.reqKey = "";
+  }
+  if (cfgPosSel) cfgPosSel.innerHTML = `<option value="">-- Select positive class --</option>`;
+  if (cfgPosHint) cfgPosHint.textContent = "";
   if (targetSelect) {
-    targetSelect.innerHTML = `<option value="">&mdash; None (skip predictive performance comparison) &mdash;</option>`;
+    targetSelect.innerHTML = "";
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "";
+    noneOpt.textContent = "— None (skip predictive performance comparison) —";
+    targetSelect.appendChild(noneOpt);
     Object.keys(realProf.inferred_types || {}).forEach((col) => {
-      targetSelect.innerHTML += `<option value="${col}">${col}</option>`;
+      const opt = document.createElement("option");
+      opt.value = col;
+      opt.textContent = col;
+      targetSelect.appendChild(opt);
     });
+    if (!targetSelect.dataset.posListener) {
+      targetSelect.dataset.posListener = "true";
+      targetSelect.addEventListener("change", () => {
+        const activeSid = State.uploadWorkspace?.ingestResult?.session_id || State.activeSessionId;
+        populatePositiveLabelSelect(activeSid, targetSelect.value, cfgPosWrap, cfgPosSel, null, cfgPosHint);
+      });
+    }
   }
 
   // Render Step 2 Validation Report
@@ -2881,6 +2905,16 @@ async function handleRunAudit() {
   const minSupp = parseInt(document.getElementById("cfgMinSupport")?.value || "10", 10);
   const delta = parseFloat(document.getElementById("cfgDelta")?.value || "0.015");
   const targetCol = document.getElementById("cfgTargetColumn")?.value || null;
+  const posLabelWrap = document.getElementById("cfgPositiveLabelWrap");
+  const posLabelVal = document.getElementById("cfgPositiveLabel")?.value || "";
+  const positiveLabel = (targetCol && posLabelVal !== "") ? posLabelVal : null;
+  if (targetCol && posLabelWrap && posLabelWrap.dataset.needsExplicit === "true" && !positiveLabel) {
+    if (runError) {
+      runError.textContent = `Please select the positive class for binary target '${targetCol}' before running the audit.`;
+    }
+    State.isAuditRunning = false;
+    return;
+  }
 
   if (btnRun) btnRun.disabled = true;
   if (btnValProceed) btnValProceed.disabled = true;
@@ -2922,6 +2956,7 @@ async function handleRunAudit() {
       min_support: minSupp,
       equivalence_delta: delta,
       target_column: targetCol,
+      positive_label: positiveLabel,
       async_mode: true
     });
 
@@ -6507,7 +6542,24 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
         datasetSelect.appendChild(opt);
       }
     });
+    if (!datasetSelect.dataset.switchListener) {
+      datasetSelect.dataset.switchListener = "true";
+      datasetSelect.addEventListener("change", (e) => {
+        const chosenSid = e.target.value;
+        if (chosenSid) switchActiveAuditSession(chosenSid);
+      });
+    }
   }
+
+  // Immediately clear stale target/positive-class controls when switching sessions
+  const _m4WrapReset = document.getElementById("mod4PositiveLabelWrap");
+  const _m4PosReset = document.getElementById("mod4PositiveLabel");
+  const _m4TgtReset = document.getElementById("mod4TargetSelect");
+  const _m4FailReset = document.getElementById("mod4FailureBanner");
+  if (_m4FailReset) { _m4FailReset.style.display = "none"; _m4FailReset.textContent = ""; }
+  if (_m4WrapReset) { _m4WrapReset.style.display = "none"; _m4WrapReset.dataset.needsExplicit = "false"; _m4WrapReset.dataset.reqKey = ""; }
+  if (_m4PosReset) _m4PosReset.innerHTML = `<option value="">-- Select positive class --</option>`;
+  if (_m4TgtReset) _m4TgtReset.innerHTML = `<option value="">-- Loading columns... --</option>`;
 
   const tbody = document.getElementById("utilityTableBodyMod4");
   if (tbody) {
@@ -6653,24 +6705,51 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
           .then((r) => (r.ok ? r.json() : null))
           .then((schemaRes) => {
             if (evalControls.dataset.sessionId !== sessionId) return;
-            const cols = (schemaRes && Array.isArray(schemaRes.schema))
-              ? schemaRes.schema.map((sc) => sc.column).filter(Boolean)
-              : [];
+            const rows = (schemaRes && Array.isArray(schemaRes.schema)) ? schemaRes.schema.filter((sc) => sc && sc.column) : [];
+            const binaryRows = rows.filter((sc) => sc.is_binary_candidate === true);
+            const otherRows = rows.filter((sc) => sc.is_binary_candidate !== true);
             targetSelect.innerHTML = "";
             const placeholder = document.createElement("option");
             placeholder.value = "";
-            placeholder.textContent = "-- Select binary target --";
+            placeholder.textContent = binaryRows.length > 0 ? "-- Select binary target --" : "-- No binary target detected --";
             targetSelect.appendChild(placeholder);
-            cols.forEach((col) => {
-              const opt = document.createElement("option");
-              opt.value = col;
-              opt.textContent = col;
-              if (col === prevTarget) opt.selected = true;
-              targetSelect.appendChild(opt);
-            });
-            populatePositiveLabelSelect(sessionId, prevTarget, posLabelWrap, posLabelSelect, prevPosLabel);
+            if (binaryRows.length > 0) {
+              const grpBin = document.createElement("optgroup");
+              grpBin.label = "Eligible Binary Targets (2 classes in both datasets)";
+              binaryRows.forEach((sc) => {
+                const opt = document.createElement("option");
+                opt.value = sc.column;
+                opt.textContent = `${sc.column} (binary)`;
+                if (sc.column === prevTarget) opt.selected = true;
+                grpBin.appendChild(opt);
+              });
+              targetSelect.appendChild(grpBin);
+            }
+            if (otherRows.length > 0) {
+              const grpOther = document.createElement("optgroup");
+              grpOther.label = "Other Columns (not binary)";
+              otherRows.forEach((sc) => {
+                const opt = document.createElement("option");
+                opt.value = sc.column;
+                const u = typeof sc.unique_values_train === "number" ? ` (${sc.unique_values_train} values)` : "";
+                opt.textContent = `${sc.column}${u}`;
+                if (sc.column === prevTarget) opt.selected = true;
+                grpOther.appendChild(opt);
+              });
+              targetSelect.appendChild(grpOther);
+            }
+            // Never carry over a target from a different dataset; only show positive-class picker if valid
+            const validPrevTarget = rows.some((sc) => sc.column === prevTarget) ? prevTarget : "";
+            targetSelect.value = validPrevTarget;
+            if (!validPrevTarget && binaryRows.length === 0 && statusBanner && statusBannerText && m4RawStatus === "skipped") {
+              statusBannerText.textContent = "Skipped — No eligible binary target column (2 non-null classes in both datasets) was detected for this session.";
+            }
+            populatePositiveLabelSelect(sessionId, validPrevTarget, posLabelWrap, posLabelSelect, validPrevTarget ? prevPosLabel : null);
           })
-          .catch(() => {});
+          .catch(() => {
+            if (evalControls.dataset.sessionId !== sessionId) return;
+            targetSelect.innerHTML = `<option value="">-- Unavailable --</option>`;
+          });
 
         if (!targetSelect.dataset.posListener) {
           targetSelect.dataset.posListener = "true";
@@ -6687,13 +6766,14 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
             const chosenTarget = targetSelect.value;
             const chosenPosLabel = (posLabelSelect && posLabelSelect.value !== "") ? posLabelSelect.value : null;
             if (!activeSid || !chosenTarget) {
-              alert("Please select a binary target column first.");
+              if (failBanner) { failBanner.style.display = "block"; failBanner.textContent = "Please select a binary target column first."; }
               return;
             }
             if (posLabelWrap && posLabelWrap.dataset.needsExplicit === "true" && !chosenPosLabel) {
-              alert(`Please select a positive class for binary target '${chosenTarget}' first.`);
+              if (failBanner) { failBanner.style.display = "block"; failBanner.textContent = `Please select a positive class for binary target '${chosenTarget}' first.`; }
               return;
             }
+            if (failBanner) { failBanner.style.display = "none"; failBanner.textContent = ""; }
             evalBtn.disabled = true;
             const origText = evalBtn.textContent;
             evalBtn.textContent = "Evaluating...";
@@ -6705,11 +6785,14 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(payload),
               });
-              const data = await resp.json();
+              const data = await resp.json().catch(() => ({}));
               if (!resp.ok) throw new Error(data.message || `HTTP ${resp.status}`);
               await loadDownstreamUtilityTab(activeSid);
             } catch (err) {
-              alert(`Predictive evaluation failed: ${err.message}`);
+              if (failBanner) {
+                failBanner.style.display = "block";
+                failBanner.textContent = `FAILED — Predictive evaluation failed: ${err.message}`;
+              }
             } finally {
               evalBtn.disabled = false;
               evalBtn.textContent = origText;
@@ -6949,6 +7032,13 @@ export async function loadRobustnessTab(sessionId = "benchmark") {
         datasetSelect.appendChild(opt);
       }
     });
+    if (!datasetSelect.dataset.switchListener) {
+      datasetSelect.dataset.switchListener = "true";
+      datasetSelect.addEventListener("change", (e) => {
+        const chosenSid = e.target.value;
+        if (chosenSid) switchActiveAuditSession(chosenSid);
+      });
+    }
   }
 
   const resetKnockoutField = (prefix, statusText, noticeText) => {
