@@ -312,13 +312,17 @@ export async function switchActiveAuditSession(sessionId) {
   updateActiveSessionChip(sessionId);
   await refreshProvenance();
 
-  // Synchronize all dataset dropdowns across all modules
+  // Synchronize all dataset dropdowns across all modules (M1-M5)
   const gfiSelect = document.getElementById("gfiDatasetSelect");
   const lrcSelect = document.getElementById("lrcDatasetSelect");
   const agqSelect = document.getElementById("agqDatasetSelect");
+  const mod4Select = document.getElementById("mod4DatasetSelect");
+  const mod5Select = document.getElementById("mod5DatasetSelect");
   if (gfiSelect && gfiSelect.value !== sessionId) gfiSelect.value = sessionId;
   if (lrcSelect && lrcSelect.value !== sessionId) lrcSelect.value = sessionId;
   if (agqSelect && agqSelect.value !== sessionId) agqSelect.value = sessionId;
+  if (mod4Select && mod4Select.value !== sessionId) mod4Select.value = sessionId;
+  if (mod5Select && mod5Select.value !== sessionId) mod5Select.value = sessionId;
 
   // Re-render the active module tab or View Results overview
   if (State.activeTab === "global-fidelity") {
@@ -329,6 +333,8 @@ export async function switchActiveAuditSession(sessionId) {
     loadAuthenticityGapDashboard(sessionId);
   } else if (State.activeTab === "downstream-utility") {
     loadDownstreamUtilityTab(sessionId);
+  } else if (State.activeTab === "robustness") {
+    loadRobustnessTab(sessionId);
   }
   const screen5 = document.getElementById("screen5Results");
   if (screen5 && !screen5.classList.contains("hidden")) {
