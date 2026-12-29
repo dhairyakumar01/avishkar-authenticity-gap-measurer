@@ -202,14 +202,65 @@ def _studentized_boot_corr_diff_p(
 
         def _b_rs(x: np.ndarray, y: np.ndarray, b_count: int) -> Tuple[np.ndarray, np.ndarray]:
             n = len(x)
-            # Chunk resamples so peak working memory stays < ~12 MB even for n >= 10,000
+            xc0 = x - x.mean()
+            yc0 = y - y.mean()
+            sx0 = float(np.std(xc0, ddof=0))
+            sy0 = float(np.std(yc0, ddof=0))
+            if sx0 <= 1e-12 or sy0 <= 1e-12:
+                return np.zeros(b_count, dtype=float), np.full(b_count, 1e-12, dtype=float)
+            x0 = xc0 / sx0
+            y0 = yc0 / sy0
+            denom_se = math.sqrt(max(1, n - 1) * n)
+
+            # Exact sufficient-statistic compression: if (x, y) has <= n/2 unique pairs
+            # (common in discrete/integer/rounded tabular features), resampling via
+            # rng.multinomial(n, counts/n) is mathematically identical to row resampling
+            # and dramatically faster with negligible memory.
+            pairs = np.column_stack((x0, y0))
+            uniq_pairs, uniq_counts = np.unique(pairs, axis=0, return_counts=True)
+            if len(uniq_pairs) <= max(64, n // 2):
+                ux = uniq_pairs[:, 0]
+                uy = uniq_pairs[:, 1]
+                ux2 = ux * ux
+                uy2 = uy * uy
+                uxy = ux * uy
+                probs = uniq_counts.astype(float) / float(n)
+                inv_n = 1.0 / n
+                rb_out = np.empty(b_count, dtype=float)
+                seb_out = np.empty(b_count, dtype=float)
+                m = len(ux)
+                chunk = max(1, min(64, 200_000 // max(1, m)))
+                for start in range(0, b_count, chunk):
+                    k = min(chunk, b_count - start)
+                    w = rng.multinomial(n, probs, size=k).astype(float)
+                    mx = (w @ ux) * inv_n
+                    my = (w @ uy) * inv_n
+                    vx = (w @ ux2) * inv_n - mx * mx
+                    vy = (w @ uy2) * inv_n - my * my
+                    good = (vx > 1e-24) & (vy > 1e-24)
+                    isx = np.zeros(k, dtype=float)
+                    isy = np.zeros(k, dtype=float)
+                    isx[good] = 1.0 / np.sqrt(vx[good])
+                    isy[good] = 1.0 / np.sqrt(vy[good])
+                    r_c = np.zeros(k, dtype=float)
+                    r_c[good] = (((w[good] @ uxy) * inv_n) - mx[good] * my[good]) * isx[good] * isy[good]
+                    u = (ux[None, :] - mx[:, None]) * isx[:, None]
+                    v = (uy[None, :] - my[:, None]) * isy[:, None]
+                    psi = u * v - (0.5 * r_c[:, None]) * (u * u + v * v)
+                    se_c = np.sqrt(np.sum(w * (psi * psi), axis=1)) / denom_se
+                    se_c = np.where(good & (se_c > 1e-12), se_c, 1e-12)
+                    rb_out[start:start + k] = r_c
+                    seb_out[start:start + k] = se_c
+                return rb_out, seb_out
+
+            # Continuous fallback: chunked vectorized resampling (peak working memory < ~12 MB)
             chunk = max(1, min(64, 200_000 // max(1, n)))
             rb_parts = []
             seb_parts = []
             for start in range(0, b_count, chunk):
                 k = min(chunk, b_count - start)
                 idx = rng.integers(0, n, size=(k, n))
-                xs, ys = x[idx], y[idx]
+                xs, ys = x0[idx], y0[idx]
                 xc = xs - xs.mean(axis=1, keepdims=True)
                 yc = ys - ys.mean(axis=1, keepdims=True)
                 sx = np.std(xc, axis=1, keepdims=True)
@@ -218,7 +269,8 @@ def _studentized_boot_corr_diff_p(
                 v = np.divide(yc, sy, out=np.zeros_like(yc), where=sy > 1e-12)
                 rb_c = np.mean(u * v, axis=1)
                 psi = u * v - 0.5 * rb_c[:, None] * (u * u + v * v)
-                seb_c = np.maximum(np.std(psi, axis=1, ddof=1) / math.sqrt(n), 1e-12)
+                # Algebraically mean(psi) == 0 exactly when mean(u^2) = mean(v^2) = 1
+                seb_c = np.maximum(np.sqrt(np.sum(psi * psi, axis=1)) / denom_se, 1e-12)
                 rb_parts.append(rb_c)
                 seb_parts.append(seb_c)
             return np.concatenate(rb_parts), np.concatenate(seb_parts)
@@ -297,19 +349,57 @@ def _permutation_corr_diff_p(
 
         rng = np.random.default_rng(seed)
 
-        def _run(k_perm: int) -> float:
+        # Precompute total moments once so each permutation evaluates only the nr half
+        # via BLAS dot products and derives the ns half by exact complement subtraction.
+        tot_x = float(px.sum())
+        tot_y = float(py.sum())
+        tot_xx = float(px @ px)
+        tot_yy = float(py @ py)
+        tot_xy = float(px @ py)
+        inv_nr = 1.0 / nr
+        inv_ns = 1.0 / ns
+
+        def _count_ge(k_perm: int) -> int:
             ge = 0
             for _ in range(k_perm):
                 perm = rng.permutation(ntot)
-                ri, si = perm[:nr], perm[nr:]
-                v = abs(_corr(px[si], py[si]) - _corr(px[ri], py[ri]))
+                ri = perm[:nr]
+                xr = px[ri]
+                yr = py[ri]
+                sxr = float(xr.sum())
+                syr = float(yr.sum())
+                sxxr = float(xr @ xr)
+                syyr = float(yr @ yr)
+                sxyr = float(xr @ yr)
+
+                sxs = tot_x - sxr
+                sys_ = tot_y - syr
+                sxxs = tot_xx - sxxr
+                syys = tot_yy - syyr
+                sxys = tot_xy - sxyr
+
+                vr_x = sxxr - (sxr * sxr) * inv_nr
+                vr_y = syyr - (syr * syr) * inv_nr
+                vs_x = sxxs - (sxs * sxs) * inv_ns
+                vs_y = syys - (sys_ * sys_) * inv_ns
+                dr = vr_x * vr_y
+                ds = vs_x * vs_y
+                if dr <= 1e-24 or ds <= 1e-24:
+                    continue
+                rr_p = (sxyr - (sxr * syr) * inv_nr) / math.sqrt(dr)
+                rs_p = (sxys - (sxs * sys_) * inv_ns) / math.sqrt(ds)
+                v = abs(rs_p - rr_p)
                 if math.isfinite(v) and v >= obs - 1e-15:
                     ge += 1
-            return float((ge + 1.0) / (k_perm + 1.0))
+            return ge
 
-        p_init = _run(n_perm)
+        ge_total = _count_ge(n_perm)
+        p_init = float((ge_total + 1.0) / (n_perm + 1.0))
         if 0.005 <= p_init <= 0.15 and n_perm < 999:
-            return _run(999)
+            # Extend existing permutations rather than discarding them
+            extra = 999 - n_perm
+            ge_total += _count_ge(extra)
+            return float((ge_total + 1.0) / (999 + 1.0))
         return p_init
     except Exception:
         return None
@@ -420,13 +510,56 @@ def _bootstrap_cramers_v_p(
         k1, k2 = len(cats_a), len(cats_b)
         if k1 < 2 or k2 < 2:
             return None
-        map_a = {c: i for i, c in enumerate(cats_a)}
-        map_b = {c: i for i, c in enumerate(cats_b)}
-        ra = np.array([map_a[v] for v in r_valid["a"].astype(str)], dtype=np.int32)
-        rb = np.array([map_b[v] for v in r_valid["b"].astype(str)], dtype=np.int32)
-        sa = np.array([map_a[v] for v in s_valid["a"].astype(str)], dtype=np.int32)
-        sb = np.array([map_b[v] for v in s_valid["b"].astype(str)], dtype=np.int32)
+        idx_a = pd.Index(cats_a)
+        idx_b = pd.Index(cats_b)
+        ra = idx_a.get_indexer(r_valid["a"].astype(str)).astype(np.int32, copy=False)
+        rb = idx_b.get_indexer(r_valid["b"].astype(str)).astype(np.int32, copy=False)
+        sa = idx_a.get_indexer(s_valid["a"].astype(str)).astype(np.int32, copy=False)
+        sb = idx_b.get_indexer(s_valid["b"].astype(str)).astype(np.int32, copy=False)
         rng = np.random.default_rng(seed)
+
+        # Exact multinomial bootstrap on contingency cell counts (sufficient statistic):
+        # mathematically identical to row resampling and O(k1*k2) per draw instead of O(n).
+        if k1 * k2 <= 100_000:
+            r_ct = np.bincount(ra.astype(np.int64) * k2 + rb.astype(np.int64), minlength=k1 * k2).astype(float)
+            s_ct = np.bincount(sa.astype(np.int64) * k2 + sb.astype(np.int64), minlength=k1 * k2).astype(float)
+            r_probs = r_ct / float(nr)
+            s_probs = s_ct / float(ns)
+            min_dim = min(k1 - 1, k2 - 1)
+
+            def _batch_cramers_v(n_tot: int, probs: np.ndarray, b_count: int) -> np.ndarray:
+                out = np.empty(b_count, dtype=float)
+                chunk = max(1, min(b_count, 200_000 // max(1, k1 * k2)))
+                for start in range(0, b_count, chunk):
+                    k = min(chunk, b_count - start)
+                    tables = rng.multinomial(n_tot, probs, size=k).reshape(k, k1, k2).astype(float)
+                    row_s = tables.sum(axis=2, keepdims=True)
+                    col_s = tables.sum(axis=1, keepdims=True)
+                    exp = (row_s * col_s) / float(n_tot)
+                    chi2 = np.sum(
+                        np.divide((tables - exp) ** 2, exp, out=np.zeros_like(tables), where=exp > 0),
+                        axis=(1, 2),
+                    )
+                    out[start:start + k] = np.minimum(1.0, np.sqrt(np.maximum(0.0, chi2 / (float(n_tot) * min_dim))))
+                return out
+
+            def _run_m(b_count: int) -> Optional[float]:
+                vr = _batch_cramers_v(nr, r_probs, b_count)
+                vs = _batch_cramers_v(ns, s_probs, b_count)
+                arr = vs - vr
+                if len(arr) < 30:
+                    return None
+                se = float(np.std(arr, ddof=1))
+                if se <= 1e-12:
+                    return 0.0 if abs(obs_diff) > 1e-6 else 1.0
+                null_abs = np.abs(arr - np.mean(arr))
+                return float(max(0.0, min(1.0, (np.sum(null_abs >= abs(obs_diff)) + 1.0) / (len(arr) + 1.0))))
+
+            p_init = _run_m(n_boot)
+            if p_init is not None and 0.005 <= p_init <= 0.15 and n_boot < 1000:
+                p_ref = _run_m(1000)
+                return p_ref if p_ref is not None else p_init
+            return p_init
 
         def _run(b_count: int) -> Optional[float]:
             diffs = []

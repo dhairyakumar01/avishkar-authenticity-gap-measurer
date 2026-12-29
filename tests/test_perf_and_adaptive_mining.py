@@ -198,3 +198,96 @@ def test_execute_audit_analysis_reports_exact_mining_diagnostics(monkeypatch):
     assert any("row_id" in w and "near-unique" in w for w in warnings)
     assert any("city_code" in w and "2D pairwise" in w for w in warnings)
     assert not any("fifty_plus_nan" in w for w in warnings)
+
+
+def test_multinomial_cramers_v_bootstrap_distinguishes_shift_from_null():
+    from authenticity_gap.gap_quantification import _bootstrap_cramers_v_p
+
+    rng = np.random.default_rng(123)
+    n = 600
+    a_r = pd.Series(rng.choice(["x", "y", "z"], size=n))
+    b_r = a_r.copy()  # perfect association
+    a_s = pd.Series(rng.choice(["x", "y", "z"], size=n))
+    b_s = pd.Series(rng.choice(["x", "y", "z"], size=n))  # independent
+
+    p_shift = _bootstrap_cramers_v_p(a_r, b_r, a_s, b_s, obs_diff=-0.95, n_boot=200, seed=7)
+    p_null = _bootstrap_cramers_v_p(a_r, b_r, a_r, b_r, obs_diff=0.0, n_boot=200, seed=7)
+    assert p_shift is not None and p_shift < 0.05
+    assert p_null is not None and p_null > 0.20
+
+
+def test_studentized_boot_corr_diff_discrete_multinomial_path():
+    from authenticity_gap.gap_quantification import _studentized_boot_corr_diff_p
+
+    rng = np.random.default_rng(99)
+    n = 1000
+    # Discrete integers trigger the exact sufficient-statistic multinomial path
+    x_r = rng.integers(0, 5, size=n).astype(float)
+    y_r = x_r + rng.integers(0, 2, size=n).astype(float)
+    x_s = rng.integers(0, 5, size=n).astype(float)
+    y_s = rng.integers(0, 5, size=n).astype(float)
+
+    p_shift = _studentized_boot_corr_diff_p(pd.Series(x_r), pd.Series(y_r), pd.Series(x_s), pd.Series(y_s), n_boot=199, seed=11)
+    p_null = _studentized_boot_corr_diff_p(pd.Series(x_r), pd.Series(y_r), pd.Series(x_r), pd.Series(y_r), n_boot=199, seed=11)
+    assert p_shift is not None and p_shift < 0.05
+    assert p_null is not None and p_null > 0.50
+
+
+def test_format_global_fidelity_caps_high_cardinality_payload_preserving_metrics():
+    from authenticity_gap.global_fidelity import evaluate_global_fidelity
+
+    n = 200
+    real_df = pd.DataFrame({"id_col": [f"R_{i}" for i in range(n)], "grp": ["A", "B"] * (n // 2)})
+    synth_df = pd.DataFrame({"id_col": [f"S_{i}" for i in range(n)], "grp": ["A", "B"] * (n // 2)})
+    rep = evaluate_global_fidelity(real_df, synth_df, random_state=42)
+    gdict = services._format_global_fidelity_dict(rep)
+    fd = gdict["feature_distributions"]["id_col"]
+    assert fd["display_truncated"] is True
+    assert len(fd["category_proportions_real"]) <= 50
+    assert len(fd["novel_categories"]) <= 50
+    assert len(fd["dropped_categories"]) <= 50
+    assert fd["novel_categories_count"] == n
+    assert fd["dropped_categories_count"] == n
+    assert fd["detailed_stats"]["total_categories"] == n
+    assert fd["tvd"] == 1.0
+    # Low-cardinality column remains completely untruncated
+    assert gdict["feature_distributions"]["grp"]["display_truncated"] is False
+
+
+def test_persist_audit_session_skips_redundant_harmonized_csvs(tmp_path, monkeypatch):
+    monkeypatch.setattr(services, "_HISTORY_DIR_OVERRIDE", tmp_path)
+    sid = "custom_persist_opt"
+    df = pd.DataFrame({"a": [1, 2, 3], "b": ["x", "y", "z"]})
+    session = {
+        "id": sid,
+        "name": "persist_opt",
+        "domain": "General",
+        "type": "custom",
+        "status": "validated",
+        "lifecycle_state": "VALIDATED",
+        "real_df": df,
+        "synth_df": df,
+        "harmonized_real_df": df,
+        "harmonized_synth_df": df,
+        "column_mapping": {},
+        "excluded_columns": [],
+        "type_conversions": {},
+        "sentinel_tokens": [],
+    }
+    services._AUDIT_SESSIONS[sid] = session
+    try:
+        services.persist_audit_session(sid, overwrite_csvs=True)
+        sess_dir = tmp_path / sid
+        assert (sess_dir / "real.csv").exists()
+        assert (sess_dir / "synth.csv").exists()
+        assert not (sess_dir / "harmonized_real.csv").exists()
+        assert not (sess_dir / "harmonized_synth.csv").exists()
+        assert session["harmonized_real_csv_path"] is None
+        assert session["harmonized_synth_csv_path"] is None
+        # Stale harmonized CSV is cleaned up when mappings are cleared and overwritten
+        stale = sess_dir / "harmonized_real.csv"
+        stale.write_text("stale\n", encoding="utf-8")
+        services.persist_audit_session(sid, overwrite_csvs=True)
+        assert not stale.exists()
+    finally:
+        services._AUDIT_SESSIONS.pop(sid, None)

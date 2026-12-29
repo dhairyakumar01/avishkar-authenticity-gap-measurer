@@ -392,12 +392,16 @@ def test_fin06_slow_reload_does_not_block_other_session_and_serializes_same_sess
     t1.join(timeout=10.0)
     t2.join(timeout=10.0)
 
-    # real.csv AND harmonized_real.csv of sid_a should each be read exactly ONCE (not twice!)
+    # real.csv AND synth.csv of sid_a should each be read exactly ONCE (not twice!).
+    # Unaltered sessions skip writing duplicate harmonized_*.csv and re-alias on reload.
     sid_a_real_reads = [p for p in read_calls if sid_a in str(p) and pathlib.Path(p).name == "real.csv"]
+    sid_a_synth_reads = [p for p in read_calls if sid_a in str(p) and pathlib.Path(p).name == "synth.csv"]
     sid_a_harm_real_reads = [p for p in read_calls if sid_a in str(p) and pathlib.Path(p).name == "harmonized_real.csv"]
     assert len(sid_a_real_reads) == 1, f"Expected 1 reload of sid_a real.csv, got {len(sid_a_real_reads)}"
-    assert len(sid_a_harm_real_reads) == 1, f"Expected 1 reload of sid_a harmonized_real.csv, got {len(sid_a_harm_real_reads)}"
+    assert len(sid_a_synth_reads) == 1, f"Expected 1 reload of sid_a synth.csv, got {len(sid_a_synth_reads)}"
+    assert len(sid_a_harm_real_reads) == 0, f"Expected 0 reloads of unaltered harmonized_real.csv, got {len(sid_a_harm_real_reads)}"
     assert services._AUDIT_SESSIONS[sid_a]["real_df"] is not None
+    assert services._AUDIT_SESSIONS[sid_a]["harmonized_real_df"] is services._AUDIT_SESSIONS[sid_a]["real_df"]
     assert sid_a not in services._SESSION_PINS
 
 

@@ -1080,8 +1080,9 @@ def evaluate_local_gaps(
         all_cats = list(dict.fromkeys(list(r_s.unique()) + list(s_s.unique())))
         val_to_code = {val: idx for idx, val in enumerate(all_cats)}
         cat_maps[col] = (all_cats, val_to_code)
-        ref_codes[col] = np.array([val_to_code.get(v, -1) for v in r_s], dtype=np.int32)
-        syn_codes[col] = np.array([val_to_code.get(v, -1) for v in s_s], dtype=np.int32)
+        cat_idx = pd.Index(all_cats)
+        ref_codes[col] = cat_idx.get_indexer(r_s).astype(np.int32, copy=False)
+        syn_codes[col] = cat_idx.get_indexer(s_s).astype(np.int32, copy=False)
 
     ref_2d_arr: Dict[Tuple[str, str], np.ndarray] = {}
     synth_2d_arr: Dict[Tuple[str, str], np.ndarray] = {}
