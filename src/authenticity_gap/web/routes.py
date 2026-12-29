@@ -547,6 +547,7 @@ def run_audit():
     - min_support: Optional[int]
     - equivalence_delta: Optional[float]
     - target_column: Optional[str]
+    - positive_label: Optional[Any]
     """
     payload, err_resp = _parse_json_dict_body(allow_empty=True)
     if err_resp is not None:
@@ -558,6 +559,9 @@ def run_audit():
     min_supp = int(payload.get("min_support", 10))
     eq_delta = float(payload.get("equivalence_delta", 0.015))
     target_col = payload.get("target_column") or None
+    pos_label = payload.get("positive_label")
+    if pos_label == "":
+        pos_label = None
 
     try:
         with services.pin_session(session_id):
@@ -568,6 +572,7 @@ def run_audit():
                 min_support=min_supp,
                 equivalence_delta=eq_delta,
                 target_column=target_col,
+                positive_label=pos_label,
             )
         return jsonify(res)
     except ValueError as e:
@@ -677,6 +682,19 @@ def controlled_utility():
     return jsonify(data)
 
 
+@api_bp.route("/downstream-utility/target-info", methods=["GET"])
+def downstream_utility_target_info():
+    """Return distinct classes and positive-label requirement for a candidate target column."""
+    session_id = request.args.get("session_id") or services.get_active_session_id()
+    column = request.args.get("column", "")
+    try:
+        with services.pin_session(session_id):
+            info = services.get_target_column_info(session_id, column)
+        return jsonify(info)
+    except ValueError as e:
+        return jsonify({"error": True, "message": str(e)}), 404
+
+
 @api_bp.route("/downstream-utility/evaluate", methods=["POST"])
 def evaluate_downstream_utility():
     """Execute ad-hoc Module 4 downstream utility evaluation on active session datasets."""
@@ -740,6 +758,8 @@ def evaluate_downstream_utility():
 
         classifier_family = payload.get("classifier_family") or payload.get("model_family") or "RandomForest"
         positive_label = payload.get("positive_label")
+        if positive_label == "":
+            positive_label = None
         try:
             test_size = _parse_test_size(payload.get("test_size"))
             random_state = _parse_random_state(payload.get("random_state"))
@@ -767,6 +787,10 @@ def evaluate_downstream_utility():
             cfg = session.setdefault("config", {})
             if isinstance(cfg, dict):
                 cfg["target_column"] = target_col
+                if res.get("positive_class") is not None:
+                    cfg["positive_label"] = res.get("positive_class")
+                elif positive_label is not None:
+                    cfg["positive_label"] = positive_label
             services.persist_audit_session(session_id)
         return jsonify(res)
 

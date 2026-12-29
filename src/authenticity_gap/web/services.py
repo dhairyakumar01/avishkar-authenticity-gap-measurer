@@ -824,6 +824,136 @@ def set_active_session_id(session_id: Optional[str]) -> bool:
     return False
 
 
+def _extract_report_kpis(rep: Dict[str, Any]) -> Dict[str, int]:
+    """Compute consistent formal inferential and descriptive KPIs from a Module 2-3 report."""
+    sum_tbl = rep.get("summary_table")
+    subgroups = rep.get("subgroup_results", []) or []
+
+    def _cnt(key: str) -> int:
+        if sum_tbl and key in sum_tbl:
+            return int(sum_tbl.get(key) or 0)
+        return sum(1 for sub in subgroups if sub.get("status") == key)
+
+    missing_v = _cnt("statistically_supported_missing")
+    under_v = _cnt("statistically_supported_underrepresented")
+    over_v = _cnt("statistically_supported_overrepresented")
+    novel_v = _cnt("statistically_supported_novel")
+    div_v = _cnt("statistically_supported_divergence")
+    equiv_v = _cnt("statistically_supported_equivalence")
+    indet_v = _cnt("indeterminate_evidence")
+    unsup_v = (
+        int(sum_tbl.get("unsupported_sample_size") or 0)
+        if sum_tbl and "unsupported_sample_size" in sum_tbl
+        else sum(1 for sub in subgroups if "unsupported" in str(sub.get("status") or ""))
+    )
+    desc_gap_v = _cnt("descriptive_gap_unconfirmed")
+    desc_miss_unconf_v = _cnt("descriptively_missing_unconfirmed")
+    desc_miss_low_v = _cnt("descriptively_missing_low_support")
+    desc_novel_low_v = _cnt("descriptively_novel_low_support")
+    desc_unconf_total = desc_gap_v + desc_miss_unconf_v + desc_miss_low_v + desc_novel_low_v
+    desc_only_v = _cnt("descriptive_reporting_only")
+    confirmed_defects_v = missing_v + under_v + over_v + novel_v + div_v
+    total_v = int(rep.get("total_candidates_mined") or len(subgroups))
+
+    return {
+        "missing": missing_v,
+        "underrepresented": under_v,
+        "equivalent": equiv_v,
+        "total": total_v,
+        "missing_count": missing_v,
+        "statistically_supported_missing": missing_v,
+        "underrepresented_count": under_v,
+        "statistically_supported_underrepresented": under_v,
+        "overrepresented_count": over_v,
+        "statistically_supported_overrepresented": over_v,
+        "novel_count": novel_v,
+        "statistically_supported_novel": novel_v,
+        "divergence_count": div_v,
+        "statistically_supported_divergence": div_v,
+        "equivalence_count": equiv_v,
+        "statistically_supported_equivalence": equiv_v,
+        "indeterminate_count": indet_v,
+        "unsupported_count": unsup_v,
+        "descriptive_gap_unconfirmed": desc_gap_v,
+        "descriptive_unconfirmed_count": desc_unconf_total,
+        "descriptive_reporting_only": desc_only_v,
+        "confirmed_defects_count": confirmed_defects_v,
+        "total_candidates": total_v,
+    }
+
+
+def get_target_column_info(session_id: Optional[str], column: str) -> Dict[str, Any]:
+    """Inspect a candidate Module 4 target column and report binary classes and positive-label requirement."""
+    session = get_session(session_id)
+    if not session:
+        raise ValueError(f"Session '{session_id}' not found.")
+    col = str(column or "").strip()
+    if not col:
+        return {
+            "column": "",
+            "n_unique": 0,
+            "is_binary": False,
+            "classes": [],
+            "needs_explicit_positive_label": False,
+            "default_positive_label": None,
+            "reason": "No target column selected.",
+        }
+
+    # Apply harmonization on demand so normalized sentinels (e.g. '?') are respected
+    real_df = session.get("harmonized_real_df")
+    if real_df is None:
+        if session.get("real_df") is not None and session.get("synth_df") is not None:
+            try:
+                real_df, _ = apply_harmonization(session)
+            except Exception:
+                real_df = session.get("real_df")
+        else:
+            real_df = session.get("real_df")
+
+    if real_df is None or col not in real_df.columns:
+        return {
+            "column": col,
+            "n_unique": 0,
+            "is_binary": False,
+            "classes": [],
+            "needs_explicit_positive_label": False,
+            "default_positive_label": None,
+            "reason": f"Column '{col}' not found in reference dataset.",
+        }
+
+    y_non_null = real_df[col].dropna()
+    unique_vals = sorted(list(pd.Series(y_non_null).unique()), key=lambda x: str(x))
+    n_unique = len(unique_vals)
+    classes_preview = [str(v) for v in unique_vals[:20]]
+    is_binary = n_unique == 2
+    default_pos: Optional[str] = None
+    needs_explicit = False
+    reason: Optional[str] = None
+
+    if is_binary:
+        try:
+            chosen, _note = _select_positive_label(y_non_null, explicit_label=None)
+            default_pos = str(chosen)
+            needs_explicit = False
+        except ValueError as err:
+            needs_explicit = True
+            reason = str(err)
+    elif n_unique < 2:
+        reason = f"Column '{col}' has fewer than 2 non-null classes ({n_unique})."
+    else:
+        reason = f"Column '{col}' has {n_unique} distinct classes; Module 4 currently supports binary classification only."
+
+    return {
+        "column": col,
+        "n_unique": n_unique,
+        "is_binary": is_binary,
+        "classes": classes_preview,
+        "needs_explicit_positive_label": needs_explicit,
+        "default_positive_label": default_pos,
+        "reason": reason,
+    }
+
+
 def get_audit_sessions_list() -> List[Dict[str, Any]]:
     """Return catalog of available benchmark and custom audit sessions for History view."""
     sessions = []
@@ -842,30 +972,7 @@ def get_audit_sessions_list() -> List[Dict[str, Any]]:
 
         kpis = None
         if s.get("status") == "completed" and s.get("primary_report"):
-            rep = s["primary_report"]
-            sum_tbl = rep.get("summary_table")
-            if sum_tbl:
-                missing_v = sum_tbl.get("statistically_supported_missing", 0)
-                under_v = sum_tbl.get("statistically_supported_underrepresented", 0)
-                equiv_v = sum_tbl.get("statistically_supported_equivalence", 0)
-                total_v = rep.get("total_candidates_mined") or len(rep.get("subgroup_results", []))
-            else:
-                subgroups = rep.get("subgroup_results", [])
-                statuses = [sub.get("status") for sub in subgroups]
-                missing_v = statuses.count("statistically_supported_missing")
-                under_v = statuses.count("statistically_supported_underrepresented")
-                equiv_v = statuses.count("statistically_supported_equivalence")
-                total_v = len(subgroups)
-            kpis = {
-                "missing": missing_v,
-                "underrepresented": under_v,
-                "equivalent": equiv_v,
-                "total": total_v,
-                "missing_count": missing_v,
-                "underrepresented_count": under_v,
-                "equivalence_count": equiv_v,
-                "total_candidates": total_v,
-            }
+            kpis = _extract_report_kpis(s["primary_report"])
 
         sessions.append({
             "id": sid,
@@ -1354,6 +1461,7 @@ def execute_audit_analysis(
     min_support: int = 10,
     equivalence_delta: float = 0.015,
     target_column: Optional[str] = None,
+    positive_label: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Execute full scientific evaluation on the active session's uploaded datasets:
@@ -1514,6 +1622,7 @@ def execute_audit_analysis(
                     synth_eval,
                     target_column=target_column,
                     upstream_report=local_report,
+                    positive_label=positive_label,
                     dataset_name=session.get("name") or session["id"],
                 )
         else:
@@ -1579,11 +1688,17 @@ def execute_audit_analysis(
         session["duration_seconds"] = round(_time.monotonic() - _t_audit_start, 2)
         session["error_message"] = None
         session["progress"] = {"stage": "Audit completed! Persisted to disk.", "pct": 100}
+        resolved_pos_label = (
+            utility_data.get("positive_class")
+            if isinstance(utility_data, dict) and utility_data.get("positive_class") is not None
+            else positive_label
+        )
         session["config"] = {
             "max_dimension": max_dimension,
             "min_support": min_support,
             "equivalence_delta": equivalence_delta,
             "target_column": target_column,
+            "positive_label": resolved_pos_label,
         }
 
         # ONLY NOW activate this completed custom session
@@ -1829,7 +1944,11 @@ def _run_utility_evaluation(
             for idx, item in enumerate(prioritized_sgs[:max_selected], 1):
                 try:
                     raw_dict = item if isinstance(item, dict) else item.to_dict()
-                    adapted_sg = adapt_upstream_subgroup(raw_dict, index=idx)
+                    adapted_sg = adapt_upstream_subgroup(
+                        raw_dict,
+                        index=idx,
+                        available_columns=set(feature_cols),
+                    )
                     subgroups.append(adapted_sg)
                 except Exception as adapt_err:
                     err_msg = f"Excluded upstream subgroup #{idx} due to adapter error: {type(adapt_err).__name__}: {adapt_err}"
@@ -2336,46 +2455,14 @@ def get_overview_kpis(session_id: Optional[str] = None) -> Dict[str, Any]:
             "status": session.get("status", "empty"),
         }
 
-    sum_tbl = rep.get("summary_table")
+    kpis = _extract_report_kpis(rep)
     subgroups = rep.get("subgroup_results", [])
-    if sum_tbl:
-        n_missing = sum_tbl.get("statistically_supported_missing", 0)
-        n_under = sum_tbl.get("statistically_supported_underrepresented", 0)
-        n_over = sum_tbl.get("statistically_supported_overrepresented", 0)
-        n_div = sum_tbl.get("statistically_supported_divergence", 0)
-        n_equiv = sum_tbl.get("statistically_supported_equivalence", 0)
-        n_indet = sum_tbl.get("indeterminate_evidence", 0)
-        n_unsup = sum_tbl.get("unsupported_sample_size", 0)
-        n_total = rep.get("total_candidates_mined") or len(subgroups)
-    else:
-        statuses = [s.get("status") for s in subgroups]
-        n_missing = statuses.count("statistically_supported_missing")
-        n_under = statuses.count("statistically_supported_underrepresented")
-        n_over = statuses.count("statistically_supported_overrepresented")
-        n_div = statuses.count("statistically_supported_divergence")
-        n_equiv = statuses.count("statistically_supported_equivalence")
-        n_indet = statuses.count("indeterminate_evidence")
-        n_unsup = sum(1 for st in statuses if "unsupported" in str(st))
-        n_total = len(subgroups)
-
     return {
         "session_id": session["id"],
         "session_name": session["name"],
         "has_active_audit": True,
-        "total_candidates": n_total,
         "total_evaluated": len(subgroups),
-        "missing_count": n_missing,
-        "statistically_supported_missing": n_missing,
-        "underrepresented_count": n_under,
-        "statistically_supported_underrepresented": n_under,
-        "overrepresented_count": n_over,
-        "statistically_supported_overrepresented": n_over,
-        "divergence_count": n_div,
-        "statistically_supported_divergence": n_div,
-        "equivalence_count": n_equiv,
-        "statistically_supported_equivalence": n_equiv,
-        "indeterminate_count": n_indet,
-        "unsupported_count": n_unsup,
+        **kpis,
         "status": session.get("status", "completed"),
     }
 

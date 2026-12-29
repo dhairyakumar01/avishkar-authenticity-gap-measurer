@@ -1332,6 +1332,9 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
 
   // Populate Downstream Target Column Selector for Screen 4 strictly from aligned columns
   const targetSelect = document.getElementById("cfgTargetColumn");
+  const posWrap = document.getElementById("cfgPositiveLabelWrap");
+  const posSelect = document.getElementById("cfgPositiveLabel");
+  const posHint = document.getElementById("cfgPositiveLabelHint");
   if (targetSelect) {
     targetSelect.innerHTML = `<option value="">-- Skip predictive model comparison --</option>`;
     const alignedCols = (res.validation_report && res.validation_report.harmonization_summary && Array.isArray(res.validation_report.harmonization_summary.aligned_features))
@@ -1343,6 +1346,13 @@ function renderInspectionResults(res, providedRealProf = null, providedSynthProf
       opt.textContent = col;
       targetSelect.appendChild(opt);
     });
+    if (posWrap) posWrap.style.display = "none";
+    if (posSelect) posSelect.innerHTML = `<option value="">-- Select positive class --</option>`;
+    targetSelect.dataset.sessionId = res.session_id || "";
+    targetSelect.onchange = () => {
+      const sid = targetSelect.dataset.sessionId || (State.uploadWorkspace && State.uploadWorkspace.currentIngestResult && State.uploadWorkspace.currentIngestResult.session_id) || "";
+      populatePositiveLabelSelect(sid, targetSelect.value, posWrap, posSelect, null, posHint);
+    };
   }
 
   // Render Step 2 Validation Report
@@ -2186,6 +2196,52 @@ function initAuditExecution() {
   }
 }
 
+async function populatePositiveLabelSelect(sessionId, column, wrapEl, selectEl, preferredLabel = null, hintEl = null) {
+  if (!wrapEl || !selectEl) return;
+  selectEl.innerHTML = `<option value="">-- Select positive class --</option>`;
+  wrapEl.dataset.needsExplicit = "false";
+  if (!sessionId || !column) {
+    wrapEl.style.display = "none";
+    return;
+  }
+  const reqKey = `${sessionId}::${column}`;
+  wrapEl.dataset.reqKey = reqKey;
+  try {
+    const resp = await fetch(`/api/downstream-utility/target-info?session_id=${encodeURIComponent(sessionId)}&column=${encodeURIComponent(column)}`);
+    if (!resp.ok) {
+      wrapEl.style.display = "none";
+      return;
+    }
+    const info = await resp.json();
+    if (wrapEl.dataset.reqKey !== reqKey) return;
+    const classes = Array.isArray(info.classes) ? info.classes : [];
+    if (!info.is_binary || classes.length < 2) {
+      wrapEl.style.display = "none";
+      if (hintEl && info.reason) hintEl.textContent = info.reason;
+      return;
+    }
+    const chosen = (preferredLabel !== null && preferredLabel !== undefined && preferredLabel !== "" && classes.includes(String(preferredLabel)))
+      ? String(preferredLabel)
+      : (info.default_positive_label !== null && info.default_positive_label !== undefined ? String(info.default_positive_label) : "");
+    classes.forEach((cls) => {
+      const opt = document.createElement("option");
+      opt.value = cls;
+      opt.textContent = cls;
+      if (chosen !== "" && cls === chosen) opt.selected = true;
+      selectEl.appendChild(opt);
+    });
+    wrapEl.dataset.needsExplicit = (info.needs_explicit_positive_label && !chosen) ? "true" : "false";
+    wrapEl.style.display = (wrapEl.id === "mod4PositiveLabelWrap") ? "inline-flex" : "block";
+    if (hintEl) {
+      hintEl.textContent = info.needs_explicit_positive_label
+        ? `Ambiguous binary labels (${classes.join(", ")}). Please explicitly choose the positive class.`
+        : `Default positive class '${info.default_positive_label}' selected (you can change it if needed).`;
+    }
+  } catch (_) {
+    wrapEl.style.display = "none";
+  }
+}
+
 async function handleRunAudit() {
   if (State.isAuditRunning) return;
   State.isAuditRunning = true;
@@ -2228,6 +2284,13 @@ async function handleRunAudit() {
   const minSupp = parseInt(document.getElementById("cfgMinSupport")?.value || "10");
   const delta = parseFloat(document.getElementById("cfgDelta")?.value || "0.015");
   const targetCol = document.getElementById("cfgTargetColumn")?.value || null;
+  const posLabelEl = document.getElementById("cfgPositiveLabel");
+  const posLabelWrapEl = document.getElementById("cfgPositiveLabelWrap");
+  const positiveLabel = (targetCol && posLabelEl && posLabelEl.value !== "") ? posLabelEl.value : null;
+  if (targetCol && posLabelWrapEl && posLabelWrapEl.dataset.needsExplicit === "true" && !positiveLabel) {
+    alert(`Please select a positive class for binary target '${targetCol}' before running the audit.`);
+    return;
+  }
 
   if (btnRun) {
     btnRun.disabled = true;
@@ -2280,7 +2343,8 @@ async function handleRunAudit() {
       max_dimension: maxDim,
       min_support: minSupp,
       equivalence_delta: delta,
-      target_column: targetCol
+      target_column: targetCol,
+      positive_label: positiveLabel
     });
 
     clearInterval(progressInterval);
@@ -2484,14 +2548,21 @@ async function loadHistoryDirectory() {
       }
 
       const kpis = audit.kpis || null;
+      const _kNum = (v) => (v !== undefined && v !== null ? Number(v).toLocaleString() : "—");
       const totalVal = kpis ? (kpis.total_candidates ?? kpis.total) : undefined;
       const missingVal = kpis ? (kpis.missing_count ?? kpis.missing) : undefined;
       const underVal = kpis ? (kpis.underrepresented_count ?? kpis.underrepresented) : undefined;
+      const overVal = kpis ? kpis.overrepresented_count : undefined;
+      const divVal = kpis ? kpis.divergence_count : undefined;
       const equivVal = kpis ? (kpis.equivalence_count ?? kpis.equivalent) : undefined;
-      const totalCandidates = totalVal !== undefined && totalVal !== null ? Number(totalVal).toLocaleString() : "—";
-      const missingCount = missingVal !== undefined && missingVal !== null ? missingVal : "—";
-      const underCount = underVal !== undefined && underVal !== null ? underVal : "—";
-      const equivCount = equivVal !== undefined && equivVal !== null ? equivVal : "—";
+      const unconfVal = kpis ? (kpis.descriptive_unconfirmed_count ?? kpis.descriptive_gap_unconfirmed) : undefined;
+      const totalCandidates = _kNum(totalVal);
+      const missingCount = _kNum(missingVal);
+      const underCount = _kNum(underVal);
+      const overCount = _kNum(overVal);
+      const divCount = _kNum(divVal);
+      const equivCount = _kNum(equivVal);
+      const unconfCount = _kNum(unconfVal);
 
       return `
         <div class="history-item">
@@ -2517,11 +2588,14 @@ async function loadHistoryDirectory() {
             </div>
           </div>
 
-          <div class="history-kpis-bar">
-            <div class="history-kpi-pill">Subgroups Evaluated: <strong>${totalCandidates}</strong></div>
-            <div class="history-kpi-pill" style="color: var(--status-missing-text);">Missing: <strong>${missingCount}</strong></div>
-            <div class="history-kpi-pill" style="color: var(--status-under-text);">Severe Depletion: <strong>${underCount}</strong></div>
-            <div class="history-kpi-pill" style="color: var(--status-equivalence-text);">Proven Equivalent: <strong>${equivCount}</strong></div>
+          <div class="history-kpis-bar" style="flex-wrap: wrap;">
+            <div class="history-kpi-pill">Evaluated: <strong>${totalCandidates}</strong></div>
+            <div class="history-kpi-pill" style="color: var(--status-missing-text);" title="Confirmed missing under FDR control">Missing: <strong>${missingCount}</strong></div>
+            <div class="history-kpi-pill" style="color: var(--status-under-text);" title="Confirmed underrepresented under FDR control">Underrepresented: <strong>${underCount}</strong></div>
+            <div class="history-kpi-pill" style="color: #9a3412;" title="Confirmed overrepresented under FDR control">Overrepresented: <strong>${overCount}</strong></div>
+            <div class="history-kpi-pill" style="color: #92400e;" title="Confirmed two-sided prevalence divergence under FDR control">Divergent: <strong>${divCount}</strong></div>
+            <div class="history-kpi-pill" style="color: var(--status-equivalence-text);" title="Confirmed equivalent within TOST bounds">Equivalent: <strong>${equivCount}</strong></div>
+            <div class="history-kpi-pill" style="background: #fefce8; color: #713f12; border-color: #fde68a;" title="Descriptive gaps lacking formal inferential confirmation (separate from confirmed defects)">Unconfirmed: <strong>${unconfCount}</strong></div>
           </div>
         </div>
       `;
@@ -4452,7 +4526,20 @@ export async function loadLocalRealityCoverageDashboard(sessionId = "benchmark")
     }
     if (totalExamined) totalExamined.textContent = formatNum(banner.total_regions_examined);
     if (notFlagged) notFlagged.textContent = formatNum(banner.regions_not_flagged);
-    if (flaggedCount) flaggedCount.textContent = formatNum(banner.regions_flagged);
+    const sc = data.summary_counts || banner.summary_counts || null;
+    if (flaggedCount) {
+      const confirmedDefects = (sc && typeof sc.confirmed_defects_total === "number")
+        ? sc.confirmed_defects_total
+        : (typeof banner.confirmed_defects_count === "number" ? banner.confirmed_defects_count : banner.regions_flagged);
+      flaggedCount.textContent = formatNum(confirmedDefects);
+    }
+    const unconfEl = document.getElementById("lrcUnconfirmedCount");
+    if (unconfEl) {
+      const unconfCnt = (sc && typeof sc.descriptive_unconfirmed_total === "number")
+        ? sc.descriptive_unconfirmed_total
+        : (typeof banner.descriptive_unconfirmed_count === "number" ? banner.descriptive_unconfirmed_count : null);
+      unconfEl.textContent = unconfCnt !== null ? formatNum(unconfCnt) : "—";
+    }
 
     // 2. Render Flagged-Group Cards
     const flaggedCards = data.flagged_cards || [];
@@ -5300,17 +5387,23 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
       }
     }
 
-    // Populate and wire in-tab binary target selector for custom sessions
+    // Populate and wire in-tab binary target + positive-class selectors for custom sessions
     const evalControls = document.getElementById("mod4EvalControls");
     const targetSelect = document.getElementById("mod4TargetSelect");
+    const posLabelWrap = document.getElementById("mod4PositiveLabelWrap");
+    const posLabelSelect = document.getElementById("mod4PositiveLabel");
     const evalBtn = document.getElementById("btnMod4Evaluate");
     if (evalControls && targetSelect && evalBtn) {
       if (sessionId === "benchmark") {
         evalControls.style.display = "none";
+        if (posLabelWrap) posLabelWrap.style.display = "none";
       } else {
         evalControls.style.display = "flex";
         evalControls.dataset.sessionId = sessionId;
         const prevTarget = (res && res.target_column) || "";
+        const prevPosLabel = (res && res.positive_class !== undefined && res.positive_class !== null)
+          ? String(res.positive_class)
+          : null;
         fetch(`/api/data-preparation/schema?session_id=${encodeURIComponent(sessionId)}`)
           .then((r) => (r.ok ? r.json() : null))
           .then((schemaRes) => {
@@ -5330,26 +5423,42 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
               if (col === prevTarget) opt.selected = true;
               targetSelect.appendChild(opt);
             });
+            populatePositiveLabelSelect(sessionId, prevTarget, posLabelWrap, posLabelSelect, prevPosLabel);
           })
           .catch(() => {});
+
+        if (!targetSelect.dataset.posListener) {
+          targetSelect.dataset.posListener = "true";
+          targetSelect.addEventListener("change", () => {
+            const activeSid = evalControls.dataset.sessionId;
+            populatePositiveLabelSelect(activeSid, targetSelect.value, posLabelWrap, posLabelSelect, null);
+          });
+        }
 
         if (!evalBtn.dataset.hasListener) {
           evalBtn.dataset.hasListener = "true";
           evalBtn.addEventListener("click", async () => {
             const activeSid = evalControls.dataset.sessionId;
             const chosenTarget = targetSelect.value;
+            const chosenPosLabel = (posLabelSelect && posLabelSelect.value !== "") ? posLabelSelect.value : null;
             if (!activeSid || !chosenTarget) {
               alert("Please select a binary target column first.");
+              return;
+            }
+            if (posLabelWrap && posLabelWrap.dataset.needsExplicit === "true" && !chosenPosLabel) {
+              alert(`Please select a positive class for binary target '${chosenTarget}' first.`);
               return;
             }
             evalBtn.disabled = true;
             const origText = evalBtn.textContent;
             evalBtn.textContent = "Evaluating...";
             try {
+              const payload = { session_id: activeSid, target_column: chosenTarget };
+              if (chosenPosLabel !== null) payload.positive_label = chosenPosLabel;
               const resp = await fetch("/api/downstream-utility/evaluate", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ session_id: activeSid, target_column: chosenTarget }),
+                body: JSON.stringify(payload),
               });
               const data = await resp.json();
               if (!resp.ok) throw new Error(data.message || `HTTP ${resp.status}`);

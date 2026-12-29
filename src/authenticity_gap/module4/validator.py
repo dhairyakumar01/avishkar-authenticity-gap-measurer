@@ -490,7 +490,7 @@ def validate_subgroup_definitions(
     Validate a list of subgroup definitions against available dataset features.
     Returns list of tuples: (subgroup, is_valid, error_or_warning_message)
     """
-    valid_operators = {"==", "!=", ">", ">=", "<", "<=", "in", "not_in", "between"}
+    valid_operators = {"==", "!=", ">", ">=", "<", "<=", "in", "not_in", "between", "is_null"}
     validated = []
 
     for sg in subgroups:
