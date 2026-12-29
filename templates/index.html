@@ -19,7 +19,7 @@
   <link rel="stylesheet" href="/static/css/redesign.css?v=20261229b">
   <link rel="stylesheet" href="/static/css/workflow-steps.css?v=20261229b">
   <link rel="stylesheet" href="/static/css/gfi-redesign.css?v=20261229b">
-  <link rel="stylesheet" href="/static/css/agq-redesign.css?v=20261229b">
+  <link rel="stylesheet" href="/static/css/agq-redesign.css?v=20261229d">
 
   <!-- Zero-flash guard: hide analysis modules before first paint on workflow Steps 1–4 -->
   <script>
@@ -561,84 +561,92 @@
             </div>
           </div>
 
-          <!-- Module Heading (Matches Module 1 Exact Reference) -->
+          <!-- Module Heading (Matches Module 1 & 2 Exact Reference) -->
           <div class="gfi-layout-heading agq-rd-heading-wrap">
             <span class="gfi-rd-module-pill">Module 3</span>
             <h1 class="gfi-rd-title">Authenticity Gaps</h1>
-            <p class="gfi-rd-subtitle">Where does your synthetic dataset meaningfully differ from the real dataset in ways that may affect authenticity?</p>
+            <p class="gfi-rd-subtitle">Where does the synthetic dataset differ from the real data?</p>
           </div>
 
-          <!-- A. Plain-English Authenticity Summary -->
-          <div class="agq-rd-verdict-band" id="agqSummaryBand">
-            <div class="agq-rd-verdict-copy">
-              <div class="agq-rd-verdict-kicker">Audit Finding</div>
-              <h2 class="agq-rd-verdict-headline" id="agqVerdictHeadline">Evaluating authenticity gaps&hellip;</h2>
-              <p class="agq-rd-verdict-text" id="agqVerdictText">Summarizing what makes your synthetic dataset differ from the real dataset.</p>
-            </div>
-            <div class="agq-rd-verdict-stats">
-              <div class="agq-rd-vstat">
-                <span class="agq-rd-vstat-num ok" id="agqSupportedCount">&mdash;</span>
-                <span class="agq-rd-vstat-label">Confirmed gaps</span>
-                <span class="agq-rd-vstat-sub">Passed statistical checks</span>
+          <!-- B. Main Assessment Banner -->
+          <div class="agq6-banner tone-neutral" id="agqConclusionBand" role="status" aria-live="polite">
+            <div class="agq6-banner-main">
+              <div class="agq6-banner-icon" id="agqBannerIcon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
               </div>
-              <div class="agq-rd-vstat">
-                <span class="agq-rd-vstat-num warn" id="agqReviewCount">&mdash;</span>
-                <span class="agq-rd-vstat-label">Exploratory signals</span>
-                <span class="agq-rd-vstat-sub">Review with caution</span>
+              <div class="agq6-banner-copy">
+                <h2 class="agq6-banner-headline" id="agqVerdictHeadline">Evaluating authenticity gaps&hellip;</h2>
+                <p class="agq6-banner-sub" id="agqVerdictSub" hidden></p>
               </div>
             </div>
+            <div class="agq6-banner-stats" id="agqAssessMeta"></div>
           </div>
 
-          <div class="agq-rd-status-strip warn" id="agqStatusStrip" hidden></div>
-
-          <!-- B. Gap Categories & Evidence / Reliability -->
-          <div class="agq-rd-overview-grid">
-            <div class="agq-rd-panel">
-              <div class="agq-rd-panel-head">
-                <div>
-                  <h2 class="agq-rd-panel-title">Where Authenticity Issues Occur</h2>
-                  <p class="agq-rd-panel-sub">Breakdown of detected gaps across plain-language categories.</p>
-                </div>
+          <!-- C. Discrepancy Overview + D. Key Takeaway -->
+          <section class="agq6-overview-card" aria-label="Discrepancy overview and key takeaway">
+            <div class="agq6-overview-left">
+              <div class="agq6-overview-head">
+                <h2 class="agq6-overview-title">Discrepancy Overview</h2>
+                <p class="agq6-overview-sub">Where the detected differences were found</p>
               </div>
-              <div class="agq-rd-hbar-chart" id="agqCategoryChart" role="img" aria-label="Authenticity gap categories"></div>
-              <div class="agq-rd-chart-caption" id="agqDistributionCaption"></div>
+              <div class="agq6-seg-bar" id="agqCategoryBar" role="img" aria-label="Distribution of findings across categories"></div>
+              <div class="agq6-cat-legend" id="agqCategoryMap"></div>
             </div>
-
-            <div class="agq-rd-panel">
-              <div class="agq-rd-panel-head">
-                <div>
-                  <h2 class="agq-rd-panel-title">Evidence &amp; Reliability</h2>
-                  <p class="agq-rd-panel-sub">How strongly this audit supports the detected findings.</p>
-                </div>
+            <aside class="agq6-takeaway" id="agqTakeawayBox" aria-label="Key takeaway">
+              <div class="agq6-takeaway-head">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V16a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1.3A7 7 0 0 0 12 2z"/></svg>
+                <span>Key Takeaway</span>
               </div>
-              <div class="agq-rd-ev-list" id="agqEvidenceQualityList"></div>
-              <div class="agq-rd-ev-footnote" id="agqEvidenceFootnote"></div>
-            </div>
-          </div>
+              <p class="agq6-takeaway-text" id="agqTakeawayText">Reviewing audit results&hellip;</p>
+            </aside>
+          </section>
 
-          <!-- C. Most Important Authenticity Gaps -->
-          <div class="agq-rd-panel">
-            <div class="agq-rd-panel-head">
+          <!-- 3. Priority Findings (Adaptive 1–3 Insight Cards) -->
+          <section class="agq6-priority" aria-labelledby="agqFindingsHeading">
+            <div class="agq6-sec-head">
               <div>
-                <h2 class="agq-rd-panel-title">Most Important Authenticity Gaps</h2>
-                <p class="agq-rd-panel-sub" id="agqTopFindingsSub">Core issues ranked by real-world importance and evidence strength.</p>
+                <h2 class="agq6-sec-title" id="agqFindingsHeading">Priority Findings</h2>
+                <p class="agq6-sec-sub">The most important authenticity gaps identified in this audit.</p>
               </div>
+              <button type="button" class="agq6-view-all-btn" id="btnAgqViewAll" hidden>
+                <span>View All Findings</span>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg>
+              </button>
             </div>
+            <div class="agq6-cards-grid" id="agqTopFindingsList">
+              <div class="agq6-empty">Loading findings&hellip;</div>
+            </div>
+          </section>
 
-            <div class="agq-rd-theme-grid" id="agqTopFindingsList">
-              <div class="agq-rd-empty">Loading authenticity gaps&hellip;</div>
+          <!-- 5. Analysis Scope & Reliability (Collapsed Secondary Section) -->
+          <section class="agq6-scope" aria-label="Analysis scope and reliability">
+            <button type="button" class="agq6-scope-toggle" id="btnAgqScopeToggle" aria-expanded="false" aria-controls="agqScopeBody">
+              <span class="agq6-scope-lead">
+                <span class="agq6-scope-icon" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                </span>
+                <span class="agq6-scope-copy">
+                  <span class="agq6-scope-title">Analysis Scope &amp; Reliability</span>
+                  <span class="agq6-scope-sub">Key notes about analysis scope, uncertainty, and measurement limitations.</span>
+                </span>
+              </span>
+              <svg class="agq6-scope-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="agq6-scope-body" id="agqScopeBody" hidden>
+              <div class="agq6-scope-grid" id="agqScopeGrid"></div>
+              <p class="agq6-scope-note" id="agqScopeNote" hidden></p>
             </div>
-          </div>
+          </section>
         </div>
       </section>
 
 
       <!-- =====================================================================
-           MODULE 4: DOWNSTREAM IMPACT (TSTR) DASHBOARD
+           MODULE 4: PREDICTIVE PERFORMANCE
            ===================================================================== -->
       <section class="tab-panel" id="panel-downstream-utility">
-        <div class="mod4-container">
-          <!-- Top Utility Bar (Consistent Back to Results Overview) -->
+        <div class="mod4-container m4c-shell">
+          <!-- Top Utility Bar -->
           <div class="lrc-top-bar">
             <button type="button" class="gfi-rd-back-btn" onclick="window.goBackToResultsOverview()">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
@@ -654,179 +662,58 @@
             </div>
           </div>
 
-          <!-- Page Header (Consistent Module 1 Heading Treatment) -->
-          <div class="gfi-layout-heading" style="margin-bottom: 18px;">
+          <!-- Module Heading -->
+          <div class="gfi-layout-heading" style="margin-bottom: 4px;">
             <span class="gfi-rd-module-pill">Module 4</span>
             <h1 class="gfi-rd-title">Predictive Performance</h1>
-            <p class="gfi-rd-subtitle">See whether synthetic data works as well as real data when used to train a predictive model.</p>
+            <p class="gfi-rd-subtitle">Does a model trained on synthetic data retain useful predictive performance on real records?</p>
           </div>
 
           <div id="mod4FailureBanner" class="mod4-failure-banner"></div>
-          <div id="mod4StatusBanner" style="display: none; margin-bottom: 14px; padding: 12px 16px; border-radius: 8px; border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; font-size: 0.88rem;">
-            <span id="mod4StatusBannerText"></span>
+
+          <!-- SECTION A & B: Evaluation Status + Main Result -->
+          <div class="m4c-result" id="mod4SummaryBand">
+            <div class="m4c-status-row">
+              <span class="m4c-kicker">Predictive Utility</span>
+              <span class="m4c-status-pill" id="mod4StatusPill">Checking</span>
+              <span class="m4c-target-pill" id="mod4TargetPill" hidden></span>
+            </div>
+            <h2 class="m4c-headline" id="mod4SummaryHeadline">Loading predictive performance&hellip;</h2>
+            <div class="m4c-meta" id="mod4SummaryMeta"></div>
           </div>
 
-          <!-- Utility Results Card & Table -->
-          <div class="table-card mod4-section-card">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 10px;">
+          <!-- SECTION C & D: ONE Primary Metric Comparison + Short Interpretation -->
+          <section class="m4c-compare-card" id="mod4ComparisonSection" aria-labelledby="mod4CompareTitle">
+            <div class="m4c-compare-head">
+              <h2 class="m4c-sec-title" id="mod4CompareTitle">Real-Trained vs. Synthetic-Trained Model</h2>
+              <div class="m4c-legend" aria-hidden="true">
+                <span class="m4c-leg-item"><i class="is-real"></i>Real-trained</span>
+                <span class="m4c-leg-item"><i class="is-synth"></i>Synthetic-trained</span>
+              </div>
+            </div>
+            <div class="m4c-bars" id="mod4MetricBars">
+              <div class="m4c-empty">Loading metrics&hellip;</div>
+            </div>
+            <p class="m4c-interp" id="mod4ShortInterp" hidden></p>
+          </section>
+
+          <!-- SECTION E: Compact Subgroup Summary (only shown if subgroup results exist) -->
+          <section class="m4c-sg-summary" id="mod4SubgroupsSection" hidden aria-labelledby="mod4SubgroupHeading">
+            <div class="m4c-sg-head">
               <div>
-                <h3 class="mod4-card-title">Real vs. Synthetic Model Comparison</h3>
-                <p class="mod4-card-subtitle">Higher bars mean better performance. Overall delta shows <code>TSTR &minus; TRTR</code> (negative = synthetic lower).</p>
+                <h2 class="m4c-sec-title" id="mod4SubgroupHeading">Subgroup Performance</h2>
+                <p class="m4c-sg-line" id="mod4SubgroupSummaryLine"></p>
               </div>
-              <div id="mod4EvalControls" style="display: none; align-items: center; gap: 8px; flex-wrap: wrap;">
-                <label for="mod4TargetSelect" style="font-size: 0.78rem; color: #475569; font-weight: 600;">Binary target:</label>
-                <select id="mod4TargetSelect" class="form-select" style="width: auto; min-width: 170px; padding: 5px 10px; font-size: 0.82rem;">
-                  <option value="">-- Select column --</option>
-                </select>
-                <span id="mod4PositiveLabelWrap" style="display: none; align-items: center; gap: 6px;">
-                  <label for="mod4PositiveLabel" style="font-size: 0.78rem; color: #475569; font-weight: 600;">Positive class:</label>
-                  <select id="mod4PositiveLabel" class="form-select" style="width: auto; min-width: 140px; padding: 5px 10px; font-size: 0.82rem;">
-                    <option value="">-- Select positive class --</option>
-                  </select>
-                </span>
-                <button type="button" class="btn btn-primary btn-sm" id="btnMod4Evaluate">Evaluate</button>
-              </div>
+              <button type="button" class="agq5-link-btn" id="btnMod4ViewAllGroups">View subgroup details &rarr;</button>
             </div>
+            <div class="m4c-sg-compact-list" id="mod4CompactGroupsList"></div>
+          </section>
 
-            <div class="chart-container" id="utilityContainerMod4" style="margin-bottom: 18px; height: 280px;">
-              <canvas id="utilityChartCanvasMod4"></canvas>
-            </div>
-
-            <div class="data-table-wrapper">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Training Data</th>
-                    <th class="num-header">Balanced Accuracy</th>
-                    <th class="num-header">Macro F1</th>
-                    <th class="num-header">ROC-AUC</th>
-                    <th class="num-header">PR-AUC</th>
-                  </tr>
-                </thead>
-                <tbody id="utilityTableBodyMod4">
-                  <!-- Dynamically populated by JS -->
-                </tbody>
-              </table>
-            </div>
+          <!-- Quiet Secondary Actions -->
+          <div class="m4c-footer">
+            <button type="button" class="m4-ghost-link" id="btnMod4OpenMethodology">Methodology &amp; Reproducibility</button>
+            <button type="button" class="m4-ghost-link" id="btnMod4OpenAdvanced" hidden>Advanced Analysis</button>
           </div>
-
-          <!-- Module 4 Subgroup Downstream Degradation Card -->
-          <div class="table-card mod4-section-card" id="mod4SubgroupsCard">
-            <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; flex-wrap: wrap; gap: 12px;">
-              <div>
-                <h3 class="mod4-card-title">Performance by Group</h3>
-                <p class="mod4-card-subtitle">Groups where a synthetic-trained model may lose accuracy compared to a real-trained model. Note: subgroup gap uses <code>Real &minus; Synth</code> (positive = synthetic lower; opposite of overall chart above).</p>
-              </div>
-              <div id="mod4SubgroupMetaBadge" style="display: flex; align-items: center; gap: 8px;">
-                <span class="mod5-meta-chip">Tested on held-out real records</span>
-              </div>
-            </div>
-
-            <div class="data-table-wrapper">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Group</th>
-                    <th class="num-header">Test Records</th>
-                    <th class="num-header">Real-Trained F1</th>
-                    <th class="num-header">Synthetic-Trained F1</th>
-                    <th class="num-header">Gap (Real &minus; Synth)</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody id="mod4SubgroupsTableBody">
-                  <tr>
-                    <td colspan="6" style="text-align: center; color: #64748b; padding: 24px;">
-                      No group results yet. Run an audit with a target column to compare performance.
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <!-- Collapsible Technical Details (Data Checks, Model Setup & Protocol) -->
-          <details class="method-disclosure">
-            <summary>View Technical Details (Data isolation, model setup &amp; protocol)</summary>
-            <div class="method-disclosure-body" style="padding-left: 14px; padding-right: 14px;">
-              <p style="font-size: 0.81rem; color: #5d6e66; margin: 0 0 12px 0;">
-                Both models are evaluated on the same held-out real test partition using identical classifier hyperparameters and random seed. Preprocessing is fitted independently on each training split. Delta signs: overall = <code>TSTR &minus; TRTR</code>; subgroup = <code>Real &minus; Synthetic</code>.
-              </p>
-              <div class="mod4-controls-grid" id="mod4ProvenanceGrid" style="margin-bottom: 4px;">
-                <!-- Card 1: Test-Set Isolation & Contamination -->
-                <div class="mod4-control-card tone-ok">
-                  <div class="mod4-control-eyebrow">Test-Set Isolation</div>
-                  <h4 class="mod4-control-heading" id="mod4ProvenanceStatusTitle">Shared Holdout Isolation</h4>
-                  <p class="mod4-control-desc" id="mod4ProvenanceStatusDesc">
-                    Shared test set is strictly partitioned from both real and synthetic training data.
-                  </p>
-                  <div class="mod4-kv-box">
-                    <div class="mod4-kv-row">
-                      <span class="mod4-kv-label">Exact Record Overlap:</span>
-                      <span id="mod4OverlapCount" style="font-weight: 700; color: #5d6e66;">Not evaluated</span>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Card 2: Independent Preprocessing -->
-                <div class="mod4-control-card tone-info">
-                  <div class="mod4-control-eyebrow">Pipeline Leakage Prevention</div>
-                  <h4 class="mod4-control-heading">Independent Dual Transformers</h4>
-                  <p class="mod4-control-desc">
-                    Imputation, scaling, and encoding transformers are fitted exclusively on each training split.
-                  </p>
-                  <div class="mod4-kv-box">
-                    <div class="mod4-kv-row">
-                      <span class="mod4-kv-label">Real Pipeline:</span>
-                      <span>Fitted on Real Train (N<sub>train</sub>)</span>
-                    </div>
-                    <div class="mod4-kv-row">
-                      <span class="mod4-kv-label">Synthetic Pipeline:</span>
-                      <span>Fitted on Synth Train (N<sub>synth</sub>)</span>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Card 3: Reproducible Model Configuration -->
-                <div class="mod4-control-card tone-neutral">
-                  <div class="mod4-control-eyebrow">Comparative Architecture</div>
-                  <h4 class="mod4-control-heading" id="mod4ModelFamilyTitle">Deterministic Model Training</h4>
-                  <p class="mod4-control-desc">
-                    Identical classifier hyperparameters and fixed seed applied to both paradigms.
-                  </p>
-                  <div class="mod4-kv-box">
-                    <div class="mod4-kv-row">
-                      <span class="mod4-kv-label">Random Seed:</span>
-                      <span id="mod4SeedLabel" style="font-weight: 700; color: #0e3e2d;">Not configured</span>
-                    </div>
-                    <div class="mod4-kv-row">
-                      <span class="mod4-kv-label">Model Family:</span>
-                      <span id="mod4ModelFamilyLabel" style="font-weight: 600;">Not evaluated</span>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Card 4: Size-Matched Confounding Sensitivity -->
-                <div class="mod4-control-card tone-warn">
-                  <div class="mod4-control-eyebrow">Confounding Sensitivity</div>
-                  <h4 class="mod4-control-heading">Size-Matched Sensitivity</h4>
-                  <p class="mod4-control-desc" id="mod4SizeMatchedDesc">
-                    Subsamples both training sets to the matched size to isolate sample-size effects.
-                  </p>
-                  <div class="mod4-kv-box">
-                    <div class="mod4-kv-row">
-                      <span class="mod4-kv-label">Size Confounding:</span>
-                      <span id="mod4SizeConfoundingFlag" style="font-weight: 700; color: #5d6e66;">Not evaluated</span>
-                    </div>
-                    <div class="mod4-kv-row">
-                      <span class="mod4-kv-label">Matched N<sub>train</sub>:</span>
-                      <span id="mod4SizeMatchedCount" style="font-weight: 600;">—</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </details>
         </div>
       </section>
 
@@ -876,54 +763,41 @@
             </div>
           </div>
 
-          <!-- Detection Validation & Statistical Methodology (Collapsed by Default) -->
-          <details class="method-disclosure">
-            <summary>View Technical Details (Detection validation &amp; statistical guardrails)</summary>
-            <div class="method-disclosure-body" style="padding-left: 14px; padding-right: 14px;">
-              <div class="mod5-experiments-grid" style="margin-top: 6px; margin-bottom: 14px;">
-                <div class="mod5-exp-card">
-                  <div class="mod4-control-eyebrow" style="color: #0e3e2d; margin-bottom: 6px;">Experiment A: 2D Defect (Reference Fixture)</div>
-                  <div style="font-family: var(--font-serif); font-size: 1.02rem; font-weight: 600; color: #14241d; margin-bottom: 4px;">
-                    <code>job = 'blue-collar' &amp; marital = 'single'</code>
-                  </div>
-                  <div style="font-size: 0.79rem; color: #5d6e66; margin-bottom: 8px;">30 holdout rows (6.0% of synthetic fixture).</div>
-                  <div class="mod5-exp-result-box">
-                    <div style="font-size: 0.92rem; font-weight: 700; color: #92201b;" id="mod5DefectAStatus">Not loaded</div>
-                    <div style="font-size: 0.78rem; font-variant-numeric: tabular-nums; margin-top: 2px; color: #3c4e46;" id="mod5DefectAPValue">Adj P-Value: &mdash;</div>
-                  </div>
-                  <div style="font-size: 0.8rem; color: #14241d; font-weight: 600;" id="mod5DefectATVD">Global TVD shift: &mdash;</div>
-                </div>
-
-                <div class="mod5-exp-card tone-warn">
-                  <div class="mod4-control-eyebrow" style="color: #8a510c; margin-bottom: 6px;">Experiment B: 1D Defect (Reference Fixture)</div>
-                  <div style="font-family: var(--font-serif); font-size: 1.02rem; font-weight: 600; color: #14241d; margin-bottom: 4px;">
-                    <code>housing = 'no'</code>
-                  </div>
-                  <div style="font-size: 0.79rem; color: #5d6e66; margin-bottom: 8px;">230 holdout rows (46.0% of synthetic fixture).</div>
-                  <div class="mod5-exp-result-box">
-                    <div style="font-size: 0.92rem; font-weight: 700; color: #92201b;" id="mod5DefectBStatus">Not loaded</div>
-                    <div style="font-size: 0.78rem; font-variant-numeric: tabular-nums; margin-top: 2px; color: #3c4e46;" id="mod5DefectBPValue">Adj P-Value: &mdash;</div>
-                  </div>
-                  <div style="font-size: 0.8rem; color: #14241d; font-weight: 600;" id="mod5DefectBTVD">Global TVD shift: &mdash;</div>
-                </div>
+          <!-- Audit Report Preview (Full Inline PDF) -->
+          <section class="mod5-preview-section" aria-labelledby="mod5PreviewHeading">
+            <div class="mod5-preview-header">
+              <div>
+                <h2 class="mod5-preview-title" id="mod5PreviewHeading">Audit Report Preview</h2>
+                <p class="mod5-preview-sub">Read your complete audit report directly here. Download a copy whenever you need it.</p>
               </div>
-
-              <div class="mod5-guardrails-grid" style="margin-top: 4px;">
-                <div class="mod5-guardrail-item">
-                  <div style="font-weight: 700; font-size: 0.84rem; color: #14241d; margin-bottom: 3px;">Wilson 95% Score CI</div>
-                  <p style="font-size: 0.78rem; color: #5d6e66; margin: 0; line-height: 1.45;">Boundary-honest confidence intervals for subgroup proportions.</p>
-                </div>
-                <div class="mod5-guardrail-item">
-                  <div style="font-weight: 700; font-size: 0.84rem; color: #14241d; margin-bottom: 3px;">Benjamini&ndash;Hochberg FDR</div>
-                  <p style="font-size: 0.78rem; color: #5d6e66; margin: 0; line-height: 1.45;">False discovery rate control across tested confirmatory hypotheses.</p>
-                </div>
-                <div class="mod5-guardrail-item">
-                  <div style="font-weight: 700; font-size: 0.84rem; color: #14241d; margin-bottom: 3px;">Two One-Sided Tests (TOST)</div>
-                  <p style="font-size: 0.78rem; color: #5d6e66; margin: 0; line-height: 1.45;">Equivalence margin prevents claiming equivalence when underpowered.</p>
-                </div>
+              <div class="mod5-preview-actions">
+                <a id="mod5PreviewOpenLink" class="mod5-preview-link" href="/api/reports/pdf?session_id=benchmark&amp;inline=1" target="_blank" rel="noopener noreferrer">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                  <span>Open in New Tab</span>
+                </a>
               </div>
             </div>
-          </details>
+
+            <div class="mod5-preview-surface">
+              <div id="mod5PreviewLoading" class="mod5-preview-state">
+                <div class="mod5-preview-spinner" aria-hidden="true"></div>
+                <span>Generating full PDF report preview&hellip;</span>
+              </div>
+
+              <div id="mod5PreviewError" class="mod5-preview-state is-error" hidden role="alert">
+                <div class="mod5-preview-error-title">Unable to load PDF report preview</div>
+                <div id="mod5PreviewErrorText" class="mod5-preview-error-text"></div>
+                <button type="button" id="btnMod5PreviewRetry" class="mod5-preview-retry-btn">Try Again</button>
+              </div>
+
+              <iframe
+                id="mod5PdfPreviewFrame"
+                class="mod5-preview-frame"
+                title="Complete Audit Report PDF Preview"
+                hidden
+              ></iframe>
+            </div>
+          </section>
         </div>
       </section>
 
@@ -1239,14 +1113,6 @@
                       </div>
 
                       <div id="realUploadError" class="s2-inline-error hidden" role="alert"></div>
-
-                      <div class="s2-or-line">or</div>
-
-                      <button type="button" class="s2-hf-trigger-btn" id="btnOpenHfModal">
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                        <span>Search Public Reference (HF Hub)</span>
-                        <svg class="hf-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
-                      </button>
                     </div>
                   </div>
 
@@ -1317,6 +1183,18 @@
                     </div>
                   </div>
                 </div>
+
+                <!-- Separate Public Dataset Discovery Section -->
+                <section class="s2-public-discovery" aria-labelledby="s2PublicDiscoveryTitle">
+                  <div class="s2-public-discovery-copy">
+                    <h3 class="s2-public-discovery-title" id="s2PublicDiscoveryTitle">Find a Public Dataset</h3>
+                    <p class="s2-public-discovery-desc">Explore publicly available datasets and select a real-world reference dataset for your audit.</p>
+                  </div>
+                  <button type="button" class="s2-public-discovery-btn" id="btnOpenHfModal">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    <span>Browse Public Datasets</span>
+                  </button>
+                </section>
 
                 <!-- Audit Details & Active Domain Strip -->
                 <div class="s2-meta-strip">
@@ -1725,14 +1603,11 @@
                 <div class="s4-config-bar">
                   <div class="s4-config-main-row">
                     <div>
-                      <label for="cfgTargetColumn" class="s4-field-label">
-                        <span>Target Column</span>
-                        <span class="s4-optional-tag">Optional</span>
-                      </label>
-                      <select id="cfgTargetColumn" class="s4-select">
-                        <option value="">&mdash; None (skip predictive performance comparison) &mdash;</option>
-                      </select>
-                      <div class="s4-field-hint">Select an outcome column to evaluate TRTR vs. TSTR predictive utility.</div>
+                      <div class="s4-field-label">
+                        <span>Predictive Performance</span>
+                        <span class="s4-optional-tag" style="background:#ecfdf5;color:#065f46;border-color:#a7f3d0;">Automatic</span>
+                      </div>
+                      <div class="s4-field-hint" style="margin-top:4px;font-size:0.84rem;color:#3c4e46;">Avishkar automatically detects eligible prediction outcomes from your dataset and runs the appropriate evaluation task (binary classification, multiclass classification, or regression). No manual setup required.</div>
                     </div>
 
                     <div class="s4-meta-chips">
@@ -1745,6 +1620,12 @@
                   <details class="s4-adv-details" id="detailsAdvancedConfig">
                     <summary class="s4-adv-summary">Advanced Settings</summary>
                     <div class="s4-adv-grid">
+                      <div class="form-group">
+                        <label for="cfgTargetColumn" class="form-label">Target Column Override (Optional)</label>
+                        <select id="cfgTargetColumn" class="s4-select">
+                          <option value="">Auto-detect automatically (Recommended)</option>
+                        </select>
+                      </div>
                       <div class="form-group">
                         <label for="cfgMaxDimension" class="form-label">Group Depth</label>
                         <select id="cfgMaxDimension" class="s4-select">
@@ -2814,33 +2695,196 @@
   </div>
 
   <!-- =========================================================================
-       Module 3: Pinpointed View Details Modal (Authenticity Issue Area)
+       Module 3: Secondary "View All Findings" Modal
        ========================================================================= -->
-  <div class="agq-rd-modal-backdrop" id="agqModalBackdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="agqModalTitle">
-    <div class="agq-rd-modal-dialog" style="max-width:620px;">
-      <div class="agq-rd-modal-head">
-        <div class="agq-rd-modal-title-group">
-          <h2 class="agq-rd-modal-title" id="agqModalTitle">Authenticity Issue</h2>
-          <div class="agq-rd-modal-tags" id="agqModalTags"></div>
+  <div class="agq3-drawer-backdrop" id="agqAllFindingsBackdrop" style="display: none; justify-content: center; align-items: center; padding: 24px;" role="dialog" aria-modal="true" aria-labelledby="agqAllFindingsTitle">
+    <div class="agq5-all-dialog">
+      <div class="agq3-drawer-head">
+        <div>
+          <div class="agq3-drawer-eyebrow">Module 3 &middot; Complete List</div>
+          <h2 class="agq3-drawer-title" id="agqAllFindingsTitle">All Authenticity Findings</h2>
         </div>
-        <button class="hf-modal-close" id="agqModalClose" type="button" aria-label="Close dialog">&times;</button>
+        <button class="hf-modal-close" id="agqAllFindingsClose" type="button" aria-label="Close all findings">&times;</button>
+      </div>
+      <div class="agq5-all-body">
+        <div id="agqAllFindingsTableWrap"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================================
+       Module 4: Secondary "View Subgroup Details" Modal
+       ========================================================================= -->
+  <div class="agq3-drawer-backdrop" id="mod4AllSubgroupsBackdrop" style="display: none; justify-content: center; align-items: center; padding: 24px;" role="dialog" aria-modal="true" aria-labelledby="mod4AllSgTitle">
+    <div class="agq5-all-dialog">
+      <div class="agq3-drawer-head">
+        <div>
+          <div class="agq3-drawer-eyebrow">Module 4 &middot; Complete Subgroup List</div>
+          <h2 class="agq3-drawer-title" id="mod4AllSgTitle">Subgroup Predictive Performance</h2>
+        </div>
+        <button class="hf-modal-close" id="mod4AllSgClose" type="button" aria-label="Close subgroup details">&times;</button>
+      </div>
+      <div class="agq5-all-body">
+        <div id="mod4AllSubgroupsTableWrap"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================================
+       Module 3: Focused Slide-Over Finding Details Drawer
+       ========================================================================= -->
+  <div class="agq3-drawer-backdrop" id="agqModalBackdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="agqModalTitle">
+    <aside class="agq3-drawer">
+      <div class="agq3-drawer-head">
+        <div class="agq3-drawer-title-group">
+          <div class="agq3-drawer-eyebrow" id="agqModalCategory">Authenticity Finding</div>
+          <h2 class="agq3-drawer-title" id="agqModalTitle">Authenticity Issue</h2>
+          <div class="agq3-drawer-tags" id="agqModalTags"></div>
+        </div>
+        <button class="hf-modal-close" id="agqModalClose" type="button" aria-label="Close finding details">&times;</button>
       </div>
 
-      <div class="agq-rd-modal-body">
-        <div class="agq-rd-modal-box">
-          <div class="agq-rd-modal-box-label">What this issue is</div>
-          <p class="agq-rd-modal-box-text" id="agqModalWhatFound"></p>
+      <div class="agq3-drawer-body">
+        <div class="agq3-drawer-block">
+          <div class="agq3-drawer-label">Plain-Language Interpretation</div>
+          <p class="agq3-drawer-text" id="agqModalFindingText"></p>
+          <p class="agq3-drawer-text" id="agqModalMeaningText" style="color:#465950;"></p>
         </div>
 
-        <div class="agq-rd-modal-box" id="agqModalExamplesWrap">
-          <div class="agq-rd-modal-box-label">Key examples observed</div>
-          <div class="agq-rd-modal-examples" id="agqModalExamplesList"></div>
+        <div class="agq3-drawer-block">
+          <div class="agq3-drawer-label">Exact Feature / Subgroup Condition</div>
+          <p class="agq3-drawer-text" id="agqModalExactCondition" style="font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.83rem;"></p>
         </div>
 
-        <div class="agq-rd-modal-box muted">
-          <div class="agq-rd-modal-box-label">Evidence &amp; reliability</div>
-          <p class="agq-rd-modal-box-text" id="agqModalEvidenceText"></p>
-          <div class="agq-rd-modal-meta-row" id="agqModalCaveatNote"></div>
+        <div class="agq3-drawer-block agq3-drawer-compare">
+          <div class="agq3-drawer-label">Real vs Synthetic Comparison</div>
+          <div id="agqModalComparison"></div>
+          <div class="agq3-drawer-chart-wrap" id="agqDrawerChartWrap" hidden>
+            <div class="agq3-drawer-chart-caption" id="agqDrawerChartCaption">Distribution comparison</div>
+            <div class="agq3-drawer-chart-box">
+              <canvas id="agqDrawerChartCanvas"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <div class="agq3-drawer-block agq3-drawer-soft">
+          <div class="agq3-drawer-label">Supporting Evidence</div>
+          <p class="agq3-drawer-text" id="agqModalEvidenceText"></p>
+          <div class="agq3-drawer-meta" id="agqModalEvidenceMeta"></div>
+        </div>
+
+        <div class="agq3-drawer-block agq3-drawer-soft">
+          <div class="agq3-drawer-label">Reliability &amp; Limitations</div>
+          <p class="agq3-drawer-text" id="agqModalReliabilityText"></p>
+          <div class="agq3-drawer-meta" id="agqModalCaveatNote"></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- =========================================================================
+       Module 4: Focused Slide-Over Subgroup Details Drawer
+       ========================================================================= -->
+  <div class="agq3-drawer-backdrop" id="mod4SubgroupDrawerBackdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="mod4SgDrawerTitle">
+    <aside class="agq3-drawer">
+      <div class="agq3-drawer-head">
+        <div class="agq3-drawer-title-group">
+          <div class="agq3-drawer-eyebrow">Subgroup Evaluation</div>
+          <h2 class="agq3-drawer-title" id="mod4SgDrawerTitle">Subgroup Details</h2>
+          <div class="agq3-drawer-tags" id="mod4SgDrawerTags"></div>
+        </div>
+        <button class="hf-modal-close" id="mod4SgDrawerClose" type="button" aria-label="Close subgroup details">&times;</button>
+      </div>
+      <div class="agq3-drawer-body">
+        <div class="agq3-drawer-block">
+          <div class="agq3-drawer-label">Exact Subgroup Condition</div>
+          <p class="agq3-drawer-text" id="mod4SgDrawerDef" style="font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.84rem;"></p>
+          <div class="agq3-drawer-meta" id="mod4SgDrawerSample"></div>
+        </div>
+
+        <div class="agq3-drawer-block">
+          <div class="agq3-drawer-label">Real-Trained vs. Synthetic-Trained Performance</div>
+          <div id="mod4SgDrawerCompare"></div>
+        </div>
+
+        <div class="agq3-drawer-block agq3-drawer-soft">
+          <div class="agq3-drawer-label">Evidence &amp; Uncertainty</div>
+          <p class="agq3-drawer-text" id="mod4SgDrawerReason"></p>
+          <div class="agq3-drawer-meta" id="mod4SgDrawerCi"></div>
+        </div>
+
+        <div class="agq3-drawer-block agq3-drawer-soft" id="mod4SgDrawerLimitsBlock">
+          <div class="agq3-drawer-label">Limitations &amp; Context</div>
+          <p class="agq3-drawer-text" id="mod4SgDrawerLimits"></p>
+          <div class="agq3-drawer-meta" id="mod4SgDrawerUpstream" hidden></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- =========================================================================
+       Module 4: Secondary Methodology & Reproducibility Modal
+       ========================================================================= -->
+  <div class="agq3-drawer-backdrop" id="mod4MethodModalBackdrop" style="display: none; justify-content: center; align-items: center; padding: 24px;" role="dialog" aria-modal="true" aria-labelledby="mod4MethodTitle">
+    <div class="m4-modal-dialog">
+      <div class="agq3-drawer-head">
+        <div>
+          <div class="agq3-drawer-eyebrow">Module 4 &middot; Reproducibility</div>
+          <h2 class="agq3-drawer-title" id="mod4MethodTitle">Methodology &amp; Reproducibility</h2>
+        </div>
+        <button class="hf-modal-close" id="mod4MethodClose" type="button" aria-label="Close methodology">&times;</button>
+      </div>
+      <div class="agq3-drawer-body">
+        <div class="agq3-drawer-block">
+          <div class="agq3-drawer-label" id="mod4ProvenanceStatusTitle">Test-Set Isolation</div>
+          <p class="agq3-drawer-text" id="mod4ProvenanceStatusDesc">Both models are evaluated on the same held-out real test split with independent preprocessing fitted on each training partition.</p>
+          <div class="agq3-drawer-meta">Exact record overlap: <strong id="mod4OverlapCount">Not recorded</strong></div>
+        </div>
+        <div class="agq3-drawer-block agq3-drawer-soft">
+          <div class="agq3-drawer-label">Model Setup</div>
+          <div class="m4-kv-grid">
+            <div><span class="m4-kv-k">Model Family</span><span class="m4-kv-v" id="mod4ModelFamilyLabel">Not recorded</span></div>
+            <div><span class="m4-kv-k">Random Seed</span><span class="m4-kv-v" id="mod4SeedLabel">Not configured</span></div>
+            <div><span class="m4-kv-k">Size Confounding</span><span class="m4-kv-v" id="mod4SizeConfoundingFlag">Not evaluated</span></div>
+            <div><span class="m4-kv-k">Matched Training Size</span><span class="m4-kv-v" id="mod4SizeMatchedCount">&mdash;</span></div>
+          </div>
+          <div class="agq3-drawer-meta" id="mod4SizeMatchedDesc"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================================
+       Module 4: Secondary Advanced Analysis (Manual Target Override) Modal
+       ========================================================================= -->
+  <div class="agq3-drawer-backdrop" id="mod4AdvancedModalBackdrop" style="display: none; justify-content: center; align-items: center; padding: 24px;" role="dialog" aria-modal="true" aria-labelledby="mod4AdvTitle">
+    <div class="m4-modal-dialog">
+      <div class="agq3-drawer-head">
+        <div>
+          <div class="agq3-drawer-eyebrow">Secondary Option</div>
+          <h2 class="agq3-drawer-title" id="mod4AdvTitle">Advanced Analysis</h2>
+        </div>
+        <button class="hf-modal-close" id="mod4AdvClose" type="button" aria-label="Close advanced analysis">&times;</button>
+      </div>
+      <div class="agq3-drawer-body">
+        <div class="agq3-drawer-block">
+          <div class="agq3-drawer-label">Manual Binary Target Override</div>
+          <p class="agq3-drawer-text">Ordinary audits automatically identify the strongest prediction target. Use this override only to inspect an alternative binary outcome.</p>
+          <div id="mod4EvalControls" class="m4-adv-controls" style="display: none;">
+            <div class="m4-adv-field">
+              <label for="mod4TargetSelect">Target column</label>
+              <select id="mod4TargetSelect" class="form-select">
+                <option value="">-- Select column --</option>
+              </select>
+            </div>
+            <div class="m4-adv-field" id="mod4PositiveLabelWrap" style="display: none;">
+              <label for="mod4PositiveLabel">Positive class</label>
+              <select id="mod4PositiveLabel" class="form-select">
+                <option value="">-- Select positive class --</option>
+              </select>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="btnMod4Evaluate">Run Override Evaluation</button>
+          </div>
         </div>
       </div>
     </div>
@@ -2900,6 +2944,6 @@
   </div>
 
   <!-- Main ES6 Application Orchestration -->
-  <script type="module" src="/static/js/app.js?v=20261229b"></script>
+  <script type="module" src="/static/js/app.js?v=20261229d"></script>
 </body>
 </html>
