@@ -1462,6 +1462,7 @@ def execute_audit_analysis(
     equivalence_delta: float = 0.015,
     target_column: Optional[str] = None,
     positive_label: Optional[Any] = None,
+    auto_discover_target: bool = True,
 ) -> Dict[str, Any]:
     """
     Execute full scientific evaluation on the active session's uploaded datasets:
@@ -1480,9 +1481,64 @@ def execute_audit_analysis(
     session["lifecycle_state"] = "RUNNING"
     session["status"] = "running"
     session["error_message"] = None
-    session["progress"] = {"stage": "Harmonizing datasets & validating compatibility...", "pct": 10}
     import time as _time
     _t_audit_start = _time.monotonic()
+    _events: list = []
+    _modules: Dict[str, str] = {
+        "statistical_similarity": "waiting",
+        "missing_patterns": "waiting",
+        "predictive_performance": "waiting",
+        "authenticity_gaps": "waiting",
+    }
+    _metrics: Dict[str, Any] = {
+        "real_rows": None,
+        "synth_rows": None,
+        "aligned_columns": None,
+        "numerical_columns": None,
+        "discovery_rows": None,
+        "confirmation_rows": None,
+        "evaluation_mode": None,
+        "candidates_mined": None,
+        "utility_status": None,
+        "utility_reason": None,
+    }
+    _active_module = "prepare"
+
+    def _emit_progress(
+        stage_text: str,
+        pct_val: int,
+        active_mod: str,
+        event_label: Optional[str] = None,
+        tone: str = "info",
+    ) -> None:
+        nonlocal _active_module
+        _active_module = active_mod
+        elapsed = round(_time.monotonic() - _t_audit_start, 2)
+        if event_label:
+            _events.append({
+                "t": elapsed,
+                "label": event_label,
+                "module": active_mod,
+                "tone": tone,
+            })
+        session["progress"] = {
+            "stage": stage_text,
+            "pct": pct_val,
+            "active_module": active_mod,
+            "modules": dict(_modules),
+            "metrics": dict(_metrics),
+            "events": list(_events),
+            "elapsed_seconds": elapsed,
+            "failed_stage": None,
+        }
+
+    _emit_progress(
+        "Harmonizing datasets & validating compatibility...",
+        8,
+        "prepare",
+        "Harmonization and compatibility check started.",
+        "info",
+    )
 
     try:
         # Update column mapping if provided (replacing any superseded source key targeting the same column)
@@ -1522,9 +1578,21 @@ def execute_audit_analysis(
         # Validate dataset compatibility on aligned comparison features
         validate_dataset_compatibility(real_eval, synth_eval)
 
+        _metrics["real_rows"] = int(len(real_eval))
+        _metrics["synth_rows"] = int(len(synth_eval))
+        _metrics["aligned_columns"] = int(len(aligned_cols))
+
         # 1. Global Statistical Fidelity (across shared aligned features)
-        session["progress"] = {"stage": "Evaluating global statistical fidelity (Wasserstein & TVD)...", "pct": 25}
+        _modules["statistical_similarity"] = "running"
+        _emit_progress(
+            "Evaluating global statistical fidelity (Wasserstein & TVD)...",
+            20,
+            "statistical_similarity",
+            f"Prepared {len(aligned_cols)} aligned column(s) ({len(real_eval):,} real, {len(synth_eval):,} synthetic rows).",
+            "ok",
+        )
         glob_report = evaluate_global_fidelity(real_eval, synth_eval, random_state=42)
+        _modules["statistical_similarity"] = "completed" if glob_report is not None else "unavailable"
 
         # 2. Discovery vs Confirmation Split (prevents post-selection / data-snooping bias)
         min_infer_support = max(min_support, 20)
@@ -1557,9 +1625,21 @@ def execute_audit_analysis(
             is_independent_confirmation = False
             split_ratio_label = "In-sample (insufficient rows for independent split)"
 
+        _metrics["discovery_rows"] = int(len(real_discovery))
+        _metrics["confirmation_rows"] = int(len(real_confirmation))
+        _metrics["evaluation_mode"] = evaluation_mode
+
         # Fit Discretization Schema strictly on discovery data
-        session["progress"] = {"stage": "Fitting discretization schema strictly on discovery partition...", "pct": 40}
+        _modules["missing_patterns"] = "running"
         num_cols = real_discovery.select_dtypes(include=[np.number]).columns.tolist()
+        _metrics["numerical_columns"] = int(len(num_cols))
+        _emit_progress(
+            "Fitting discretization schema strictly on discovery partition...",
+            36,
+            "missing_patterns",
+            "Statistical similarity evaluation completed." if _modules["statistical_similarity"] == "completed" else "Statistical similarity returned no result.",
+            "ok" if _modules["statistical_similarity"] == "completed" else "warn",
+        )
         schema = fit_discretization_schema(
             real_discovery,
             numerical_columns=num_cols,
@@ -1568,16 +1648,29 @@ def execute_audit_analysis(
         )
 
         # 3. Mine Candidate Subgroups strictly on discovery data (confirmation data untouched)
-        session["progress"] = {"stage": "Mining 1D marginals & 2D candidate conjunction slices...", "pct": 55}
+        _emit_progress(
+            "Mining 1D marginals & 2D candidate conjunction slices...",
+            48,
+            "missing_patterns",
+            f"Fitted discretization schema across {len(num_cols)} numerical column(s).",
+            "info",
+        )
         candidates = mine_candidate_subgroups(
             train_df=real_discovery,
             schema=schema,
             max_dimension=max_dimension,
             min_training_support=min_support,
         )
+        _metrics["candidates_mined"] = int(len(candidates))
 
         # 4. Evaluate Local Authenticity Gaps on confirmation partition (or exploratory in-sample)
-        session["progress"] = {"stage": f"Evaluating local authenticity gaps & Newcombe TOST across {len(candidates)} candidates...", "pct": 70}
+        _emit_progress(
+            f"Evaluating local authenticity gaps & Newcombe TOST across {len(candidates)} candidates...",
+            62,
+            "missing_patterns",
+            f"Mined {len(candidates)} candidate subgroup pattern(s) on discovery partition.",
+            "info",
+        )
         local_report = evaluate_local_gaps(
             real_reference_df=real_confirmation,
             synthetic_df=synth_eval,
@@ -1588,6 +1681,7 @@ def execute_audit_analysis(
             equivalence_margin_delta=equivalence_delta,
             fdr_q_level=0.05,
         )
+        _modules["missing_patterns"] = "completed" if local_report is not None else "unavailable"
         if not is_independent_confirmation:
             local_report.warnings.insert(
                 0,
@@ -1603,20 +1697,52 @@ def execute_audit_analysis(
                 "discovered solely on the discovery half; halving the reference sample reduces statistical power."
             )
 
-        # 5. Optional Downstream Utility Evaluation (prerequisite validation)
+        # 5. Downstream Predictive Utility Evaluation (automatic target discovery when unset)
         utility_data = None
+        resolved_target_col = target_column
         if target_column:
             if target_column not in aligned_cols:
                 utility_data = {
                     "status": "ineligible",
+                    "auto_selected": False,
                     "reason": f"Target column '{target_column}' is not present in both aligned datasets.",
                 }
+                _modules["predictive_performance"] = "ineligible"
+                _metrics["utility_status"] = "ineligible"
+                _metrics["utility_reason"] = utility_data["reason"]
+                _emit_progress(
+                    "Predictive performance ineligible for selected target column.",
+                    78,
+                    "predictive_performance",
+                    "Missing patterns evaluation completed. Predictive performance ineligible (target not aligned).",
+                    "warn",
+                )
             elif real_eval[target_column].nunique() < 2 or synth_eval[target_column].nunique() < 2:
                 utility_data = {
                     "status": "ineligible",
+                    "auto_selected": False,
                     "reason": f"Target column '{target_column}' must have at least 2 distinct classes in both datasets.",
                 }
+                _modules["predictive_performance"] = "ineligible"
+                _metrics["utility_status"] = "ineligible"
+                _metrics["utility_reason"] = utility_data["reason"]
+                _emit_progress(
+                    "Predictive performance ineligible for selected target column.",
+                    78,
+                    "predictive_performance",
+                    f"Missing patterns evaluation completed. Predictive performance ineligible: {utility_data['reason']}",
+                    "warn",
+                )
             else:
+                _modules["predictive_performance"] = "running"
+                _metrics["utility_status"] = "running"
+                _emit_progress(
+                    f"Evaluating predictive performance (TRTR vs TSTR) for '{target_column}'...",
+                    76,
+                    "predictive_performance",
+                    f"Missing patterns evaluation completed. Starting predictive utility evaluation on '{target_column}'.",
+                    "ok",
+                )
                 utility_data = _run_utility_evaluation(
                     real_eval,
                     synth_eval,
@@ -1625,11 +1751,220 @@ def execute_audit_analysis(
                     positive_label=positive_label,
                     dataset_name=session.get("name") or session["id"],
                 )
+                utility_data["auto_selected"] = False
+                utility_data.setdefault("task_type", "binary_classification")
+                utility_data.setdefault("selection_rationale", f"Manually selected target column '{target_column}'.")
+                if utility_data.get("status") == "completed" and not utility_data.get("interpretation"):
+                    ud = utility_data.get("utility_difference") or {}
+                    rg = ud.get("roc_auc_gap")
+                    if rg is not None:
+                        if rg >= -0.03:
+                            utility_data["interpretation"] = f"Synthetic data closely matches real-data binary classification utility (ROC-AUC Δ = {rg:+.3f})."
+                        elif rg >= -0.10:
+                            utility_data["interpretation"] = f"Synthetic data shows moderate binary predictive loss compared to real data (ROC-AUC Δ = {rg:+.3f})."
+                        else:
+                            utility_data["interpretation"] = f"Synthetic data loses substantial binary predictive utility relative to real data (ROC-AUC Δ = {rg:+.3f})."
+        elif auto_discover_target:
+            from authenticity_gap.module4.target_discovery import (
+                discover_eligible_targets,
+                run_multiclass_trtr_tstr,
+                run_regression_trtr_tstr,
+            )
+            _modules["predictive_performance"] = "running"
+            _emit_progress(
+                "Discovering eligible predictive target automatically...",
+                74,
+                "predictive_performance",
+                "Missing patterns evaluation completed. Inspecting dataset for eligible predictive targets.",
+                "info",
+            )
+            discovery = discover_eligible_targets(real_eval, synth_eval, domain=session.get("domain"))
+            if discovery.get("status") != "eligible" or not discovery.get("selected_candidate"):
+                utility_data = {
+                    "status": "unavailable",
+                    "auto_selected": True,
+                    "reason": discovery.get("summary_reason") or "Predictive performance evaluation unavailable: no suitable supervised target could be identified in this dataset.",
+                    "target_discovery": discovery,
+                }
+                resolved_target_col = None
+                _modules["predictive_performance"] = "unavailable"
+                _metrics["utility_status"] = "unavailable"
+                _metrics["utility_reason"] = utility_data["reason"]
+                _emit_progress(
+                    "Predictive performance unavailable (no eligible target identified).",
+                    82,
+                    "predictive_performance",
+                    utility_data["reason"],
+                    "warn",
+                )
+            else:
+                sel = discovery["selected_candidate"]
+                sel_col = sel["column"]
+                sel_task = sel["task_type"]
+                resolved_target_col = sel_col
+                _emit_progress(
+                    f"Evaluating predictive performance on auto-selected target '{sel_col}' ({sel_task.replace('_', ' ')})...",
+                    78,
+                    "predictive_performance",
+                    f"Auto-selected '{sel_col}' ({sel_task.replace('_', ' ')}) from {discovery['eligible_count']} eligible candidate(s).",
+                    "ok",
+                )
+                if sel_task == "binary_classification":
+                    # Auto-pick positive label cleanly if non-standard labels are present
+                    auto_pos = positive_label
+                    auto_pos_note = None
+                    if auto_pos is None:
+                        try:
+                            auto_pos, auto_pos_note = _select_positive_label(real_eval[sel_col].dropna(), explicit_label=None)
+                        except ValueError:
+                            vc = real_eval[sel_col].dropna().value_counts()
+                            auto_pos = vc.index[-1]
+                            auto_pos_note = (
+                                f"Auto-selected minority class '{auto_pos}' as the positive outcome because labels "
+                                "are non-standard; you can override it in Module 4."
+                            )
+                    utility_data = _run_utility_evaluation(
+                        real_eval,
+                        synth_eval,
+                        target_column=sel_col,
+                        upstream_report=local_report,
+                        positive_label=auto_pos,
+                        dataset_name=session.get("name") or session["id"],
+                    )
+                    if utility_data.get("status") == "completed":
+                        utility_data["task_type"] = "binary_classification"
+                        if auto_pos_note and not utility_data.get("positive_label_selection_note"):
+                            utility_data["positive_label_selection_note"] = auto_pos_note
+                        ud = utility_data.get("utility_difference") or {}
+                        rg = ud.get("roc_auc_gap")
+                        if rg is not None:
+                            if rg >= -0.03:
+                                utility_data["interpretation"] = f"Synthetic data closely matches real-data binary classification utility (ROC-AUC Δ = {rg:+.3f})."
+                            elif rg >= -0.10:
+                                utility_data["interpretation"] = f"Synthetic data shows moderate binary predictive loss compared to real data (ROC-AUC Δ = {rg:+.3f})."
+                            else:
+                                utility_data["interpretation"] = f"Synthetic data loses substantial binary predictive utility relative to real data (ROC-AUC Δ = {rg:+.3f})."
+                elif sel_task == "multiclass_classification":
+                    utility_data = run_multiclass_trtr_tstr(
+                        real_eval, synth_eval, target_column=sel_col, dataset_name=session.get("name") or session["id"]
+                    )
+                else:
+                    utility_data = run_regression_trtr_tstr(
+                        real_eval, synth_eval, target_column=sel_col, dataset_name=session.get("name") or session["id"]
+                    )
+
+                utility_data["auto_selected"] = True
+                utility_data["target_discovery"] = discovery
+                utility_data["selection_rationale"] = discovery.get("summary_reason") or sel.get("rationale")
+                utility_data["alternative_candidates"] = discovery.get("alternative_candidates", [])
+                merged_warnings = list(utility_data.get("warnings") or [])
+                for w in (sel.get("warnings") or []):
+                    if w not in merged_warnings:
+                        merged_warnings.append(w)
+                if utility_data.get("positive_label_selection_note") and "non-standard" in str(utility_data.get("positive_label_selection_note")):
+                    merged_warnings.append(utility_data["positive_label_selection_note"])
+                utility_data["warnings"] = merged_warnings
+
+                # When multiple strong eligible targets exist, also evaluate 1 secondary candidate cleanly
+                secondary_evals = []
+                alts = discovery.get("alternative_candidates") or []
+                if alts and alts[0].get("score", 0) >= 60.0 and len(real_eval) <= 15000:
+                    alt = alts[0]
+                    alt_col, alt_task = alt["column"], alt["task_type"]
+                    try:
+                        if alt_task == "binary_classification":
+                            try:
+                                alt_pos, _ = _select_positive_label(real_eval[alt_col].dropna(), explicit_label=None)
+                            except ValueError:
+                                alt_pos = real_eval[alt_col].dropna().value_counts().index[-1]
+                            alt_res = _run_utility_evaluation(real_eval, synth_eval, target_column=alt_col, positive_label=alt_pos, dataset_name=session.get("name") or session["id"])
+                        elif alt_task == "multiclass_classification":
+                            alt_res = run_multiclass_trtr_tstr(real_eval, synth_eval, target_column=alt_col, dataset_name=session.get("name") or session["id"])
+                        else:
+                            alt_res = run_regression_trtr_tstr(real_eval, synth_eval, target_column=alt_col, dataset_name=session.get("name") or session["id"])
+                        if alt_res.get("status") == "completed":
+                            secondary_evals.append({
+                                "column": alt_col,
+                                "task_type": alt_task,
+                                "rationale": alt.get("rationale"),
+                                "trtr_baseline": alt_res.get("trtr_baseline"),
+                                "tstr_synthetic": alt_res.get("tstr_synthetic"),
+                                "utility_difference": alt_res.get("utility_difference"),
+                                "interpretation": alt_res.get("interpretation"),
+                            })
+                    except Exception:
+                        pass
+                if secondary_evals:
+                    utility_data["secondary_evaluations"] = secondary_evals
         else:
             utility_data = {
                 "status": "skipped",
+                "auto_selected": False,
                 "reason": "No target column specified (unsupervised audit).",
             }
+            _modules["predictive_performance"] = "skipped"
+            _metrics["utility_status"] = "skipped"
+            _metrics["utility_reason"] = utility_data["reason"]
+            _emit_progress(
+                "Predictive performance skipped (automatic discovery disabled).",
+                78,
+                "authenticity_gaps",
+                "Missing patterns evaluation completed. Predictive performance skipped.",
+                "info",
+            )
+
+        # Reconcile Predictive Performance progress state from actual utility_data result
+        if utility_data and _modules["predictive_performance"] not in ("skipped",):
+            u_status_raw = str(utility_data.get("status", "")).strip().lower()
+            u_reason = utility_data.get("reason") or utility_data.get("message") or utility_data.get("error_message")
+            if u_status_raw == "completed":
+                _modules["predictive_performance"] = "completed"
+                _metrics["utility_status"] = "completed"
+                _metrics["utility_reason"] = None
+                _emit_progress(
+                    f"Predictive performance completed for '{resolved_target_col}'.",
+                    84,
+                    "predictive_performance",
+                    f"Predictive performance completed for '{resolved_target_col}' ({str(utility_data.get('task_type', 'classification')).replace('_', ' ')}).",
+                    "ok",
+                )
+            elif u_status_raw == "ineligible":
+                _modules["predictive_performance"] = "ineligible"
+                _metrics["utility_status"] = "ineligible"
+                _metrics["utility_reason"] = u_reason
+                _emit_progress(
+                    "Predictive performance ineligible for target column.",
+                    84,
+                    "predictive_performance",
+                    f"Predictive performance ineligible: {u_reason or 'Target column is not eligible.'}",
+                    "warn",
+                )
+            elif u_status_raw in ("unavailable", "not_available"):
+                _modules["predictive_performance"] = "unavailable"
+                _metrics["utility_status"] = "unavailable"
+                _metrics["utility_reason"] = u_reason
+                _emit_progress(
+                    "Predictive performance unavailable (no eligible target).",
+                    84,
+                    "predictive_performance",
+                    u_reason or "Predictive performance unavailable: no suitable supervised target could be identified.",
+                    "warn",
+                )
+            elif u_status_raw == "skipped":
+                _modules["predictive_performance"] = "skipped"
+                _metrics["utility_status"] = "skipped"
+                _metrics["utility_reason"] = u_reason
+            else:
+                _modules["predictive_performance"] = "failed"
+                _metrics["utility_status"] = u_status_raw or "failed"
+                _metrics["utility_reason"] = u_reason
+                _emit_progress(
+                    "Predictive performance evaluation failed.",
+                    84,
+                    "predictive_performance",
+                    f"Predictive performance failed: {u_reason or 'Evaluation could not be completed.'}",
+                    "error",
+                )
 
         # Structure and serialize results (including explicit discovery/confirmation provenance)
         primary_rep_dict = local_report.to_dict()
@@ -1663,6 +1998,14 @@ def execute_audit_analysis(
         session["local_reality_coverage_cache"] = lrc_findings
 
         # Precompute and cache Module 3 (Authenticity Gap Quantification) findings
+        _modules["authenticity_gaps"] = "running"
+        _emit_progress(
+            "Quantifying authenticity gaps across global and local findings...",
+            88,
+            "authenticity_gaps",
+            "Starting authenticity gap quantification.",
+            "info",
+        )
         from authenticity_gap.gap_quantification import quantify_authenticity_gaps
         domain = session.get("domain", "General")
         agq_findings = quantify_authenticity_gaps(
@@ -1682,12 +2025,27 @@ def execute_audit_analysis(
         agq_findings["confirmation_row_count"] = int(len(real_confirmation))
         agq_findings["split_ratio"] = split_ratio_label
         session["gap_quantification_cache"] = agq_findings
+        _modules["authenticity_gaps"] = "completed" if agq_findings is not None else "unavailable"
+
+        _emit_progress(
+            "Saving audit artifacts to workspace history...",
+            95,
+            "persist",
+            "Authenticity gap quantification completed. Saving audit results.",
+            "ok",
+        )
+
+        # Reconcile final module statuses strictly from actual saved caches before finalizing
+        _modules["statistical_similarity"] = "completed" if session.get("global_fidelity_cache") else "unavailable"
+        _modules["missing_patterns"] = "completed" if (session.get("primary_report") and session.get("local_reality_coverage_cache")) else "unavailable"
+        _modules["authenticity_gaps"] = "completed" if session.get("gap_quantification_cache") else "unavailable"
+        if not session.get("utility_results"):
+            _modules["predictive_performance"] = "unavailable"
 
         session["status"] = "completed"
         session["lifecycle_state"] = "COMPLETED"
         session["duration_seconds"] = round(_time.monotonic() - _t_audit_start, 2)
         session["error_message"] = None
-        session["progress"] = {"stage": "Audit completed! Persisted to disk.", "pct": 100}
         resolved_pos_label = (
             utility_data.get("positive_class")
             if isinstance(utility_data, dict) and utility_data.get("positive_class") is not None
@@ -1697,8 +2055,9 @@ def execute_audit_analysis(
             "max_dimension": max_dimension,
             "min_support": min_support,
             "equivalence_delta": equivalence_delta,
-            "target_column": target_column,
+            "target_column": resolved_target_col,
             "positive_label": resolved_pos_label,
+            "auto_discover_target": bool(auto_discover_target and not target_column),
         }
 
         # ONLY NOW activate this completed custom session
@@ -1706,6 +2065,15 @@ def execute_audit_analysis(
 
         # Persist completed audit session & scientific reports to disk
         persist_audit_session(session_id)
+
+        _emit_progress(
+            "Audit completed. Results are ready to review.",
+            100,
+            "done",
+            "Audit completed and saved to session history.",
+            "ok",
+        )
+
         import gc as _gc_done
         _gc_done.collect()
         _evict_lru_session_dataframes(protect_ids={session_id})
@@ -1715,18 +2083,63 @@ def execute_audit_analysis(
             "lifecycle_state": "COMPLETED",
             "evaluated_subgroups": len(candidates),
             "kpis": get_overview_kpis(session_id),
+            "progress": session["progress"],
         }
     except Exception as e:
+        failed_mod = _active_module if _active_module in _modules else None
+        if failed_mod:
+            _modules[failed_mod] = "failed"
+        elapsed = round(_time.monotonic() - _t_audit_start, 2)
+        _events.append({
+            "t": elapsed,
+            "label": f"Audit failed during {_active_module.replace('_', ' ')}: {str(e)}",
+            "module": _active_module,
+            "tone": "error",
+        })
         _invalidate_session_outputs(session)
         session["status"] = "failed"
         session["lifecycle_state"] = "FAILED"
-        session["progress"] = {"stage": f"Audit failed: {str(e)}", "pct": 100}
+        session["progress"] = {
+            "stage": f"Audit failed: {str(e)}",
+            "pct": 100,
+            "active_module": "failed",
+            "failed_stage": _active_module,
+            "modules": dict(_modules),
+            "metrics": dict(_metrics),
+            "events": list(_events),
+            "elapsed_seconds": elapsed,
+        }
         session["error_message"] = str(e)
         try:
             persist_audit_session(session_id)
         except Exception as persist_err:
             print(f"Warning: failed to persist failed audit state for {session_id}: {persist_err}")
         raise
+
+
+def _derive_module_statuses(session: Dict[str, Any]) -> Dict[str, str]:
+    """Derive truthful per-module statuses strictly from actual persisted outputs."""
+    is_done = session.get("status") == "completed"
+    util = session.get("utility_results")
+    if isinstance(util, dict):
+        u_st = str(util.get("status") or "").strip().lower()
+        if u_st == "completed" or (util.get("trtr_baseline") and util.get("tstr_synthetic")):
+            pred_status = "completed"
+        elif u_st in ("skipped", "ineligible", "unavailable", "failed"):
+            pred_status = u_st
+        elif u_st == "error":
+            pred_status = "failed"
+        else:
+            pred_status = "unavailable"
+    else:
+        pred_status = "skipped" if is_done else "waiting"
+
+    return {
+        "statistical_similarity": "completed" if session.get("global_fidelity_cache") else ("unavailable" if is_done else "waiting"),
+        "missing_patterns": "completed" if (session.get("primary_report") or session.get("local_reality_coverage_cache")) else ("unavailable" if is_done else "waiting"),
+        "predictive_performance": pred_status,
+        "authenticity_gaps": "completed" if session.get("gap_quantification_cache") else ("unavailable" if is_done else "waiting"),
+    }
 
 
 def get_audit_status(session_id: Optional[str] = None) -> Dict[str, Any]:
@@ -1737,17 +2150,24 @@ def get_audit_status(session_id: Optional[str] = None) -> Dict[str, Any]:
             "session_id": session_id,
             "status": "not_found",
             "lifecycle_state": "EMPTY",
-            "progress": {"pct": 0, "stage": "No active session"},
+            "progress": {"pct": 0, "stage": "No active session", "modules": {}},
         }
+    progress = session.get("progress")
+    if not isinstance(progress, dict):
+        progress = {
+            "pct": 100 if session.get("status") == "completed" else 0,
+            "stage": "Ready" if session.get("status") != "failed" else session.get("error_message", "Failed"),
+            "modules": _derive_module_statuses(session),
+        }
+    elif not progress.get("modules"):
+        progress = dict(progress)
+        progress["modules"] = _derive_module_statuses(session)
     return {
         "session_id": session["id"],
         "name": session.get("name", session["id"]),
         "status": session.get("status", "pending"),
         "lifecycle_state": session.get("lifecycle_state", "EMPTY"),
-        "progress": session.get("progress", {
-            "pct": 100 if session.get("status") == "completed" else 0,
-            "stage": "Ready" if session.get("status") != "failed" else session.get("error_message", "Failed")
-        }),
+        "progress": progress,
         "error_message": session.get("error_message"),
         "has_active_audit": session.get("status") == "completed",
     }

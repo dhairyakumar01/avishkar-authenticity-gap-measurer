@@ -562,6 +562,8 @@ def run_audit():
     pos_label = payload.get("positive_label")
     if pos_label == "":
         pos_label = None
+    auto_discover_raw = payload.get("auto_discover_target", True)
+    auto_discover = auto_discover_raw if isinstance(auto_discover_raw, bool) else str(auto_discover_raw).strip().lower() not in ("0", "false", "no")
 
     try:
         with services.pin_session(session_id):
@@ -573,6 +575,7 @@ def run_audit():
                 equivalence_delta=eq_delta,
                 target_column=target_col,
                 positive_label=pos_label,
+                auto_discover_target=auto_discover,
             )
         return jsonify(res)
     except ValueError as e:
@@ -816,8 +819,10 @@ def data_preparation_schema():
 
 @api_bp.route("/reports/pdf", methods=["GET"])
 def download_pdf_report():
-    """Download publication-quality PDF audit report for active or specified session."""
+    """Download or inline-preview the publication-quality PDF audit report for active or specified session."""
     session_id = request.args.get("session_id") or services.get_active_session_id()
+    inline_param = str(request.args.get("inline", "")).strip().lower()
+    inline_mode = inline_param in ("1", "true", "yes")
     with services.pin_session(session_id):
         session = services.get_session(session_id)
         if not session:
@@ -829,12 +834,14 @@ def download_pdf_report():
                 return jsonify({"error": True, "message": "Failed to generate PDF report."}), 500
 
             download_name = f"authenticheck_{session['id']}_audit_report.pdf"
-            return send_file(
+            response = send_file(
                 pdf_bio,
                 mimetype="application/pdf",
-                as_attachment=True,
+                as_attachment=not inline_mode,
                 download_name=download_name,
             )
+            response.headers["Cache-Control"] = "no-store"
+            return response
         except Exception as e:
             return jsonify({"error": True, "message": f"PDF Generation Error: {str(e)}"}), 500
 

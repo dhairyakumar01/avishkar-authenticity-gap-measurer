@@ -1,36 +1,40 @@
 """
-AuthentiCheck — Scientific PDF Audit Report Generator
-Module 5: Executive & Deep Scientific Audit PDF Export
+Avishkar — Publication-Quality PDF Audit Report Generator
+Generates a concise, readable, evidence-based 6-page audit report (plus a
+concise optional Technical Appendix) strictly from the selected session's
+persisted results across Modules 1–4.
 
-Generates evidence-based, multi-page PDF audit reports summarizing:
-  - Module 1: Global Statistical Fidelity
-  - Module 2: Local Reality Coverage & Subgroup Mining
-  - Module 3: Authenticity Gap Quantification & TOST Equivalence
-  - Module 4: Downstream Predictive Utility (TSTR vs TRTR)
-
-Strict scientific integrity guarantees:
-  - Zero fabricated fallback metrics, subgroup rows, p-values, CIs, or overlaps.
-  - Valid zero values (0, 0.0) are preserved verbatim via explicit None checks.
-  - Missing, skipped, ineligible, or failed modules are reported transparently.
-  - Interpretations, status badges, and deployment advisories are computed from
-    actual reported data and configuration only.
+Design principles:
+  - Executive, stakeholder-readable language (no internal class/route names,
+    no raw JSON, no debug output).
+  - Strict scientific integrity: zero fabricated metrics, valid zeros (0, 0.0)
+    preserved verbatim, clear distinction between Not Evaluated, Unavailable,
+    and No Findings Detected, and no universal authenticity percentage.
+  - Consistent Avishkar palette: Forest Green (#0e3e2d), Sage (#7d9e8b),
+    Warm Off-White (#faf8f3), Neutral Stone Greys, restrained Amber/Red.
 """
 
 from __future__ import annotations
 
 import io
 import math
+import re
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from xml.sax.saxutils import escape as xml_escape
 
+from reportlab.graphics.charts.barcharts import HorizontalBarChart, VerticalBarChart
+from reportlab.graphics.shapes import Drawing, Line, Rect, String
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
-from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfgen import canvas
 from reportlab.platypus import (
     HRFlowable,
+    KeepTogether,
     ListFlowable,
     ListItem,
+    PageBreak,
     Paragraph,
     SimpleDocTemplate,
     Spacer,
@@ -38,1823 +42,1303 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+# ---------------------------------------------------------------------------
+# Brand Palette (matches Avishkar UI)
+# ---------------------------------------------------------------------------
+FOREST = colors.HexColor("#0e3e2d")
+FOREST_DARK = colors.HexColor("#10261d")
+SAGE = colors.HexColor("#7d9e8b")
+SAGE_LIGHT = colors.HexColor("#edf3ef")
+IVORY = colors.HexColor("#faf8f3")
+RULE = colors.HexColor("#ded7c7")
+RULE_LIGHT = colors.HexColor("#ece6d8")
+INK = colors.HexColor("#182c23")
+MUTED = colors.HexColor("#5b6d64")
+AMBER = colors.HexColor("#8a560b")
+AMBER_BG = colors.HexColor("#fdf3df")
+RED = colors.HexColor("#922a22")
+RED_BG = colors.HexColor("#fbeae7")
+GREEN_OK = colors.HexColor("#1b5c3d")
+GREEN_OK_BG = colors.HexColor("#e8f3ec")
+NEUTRAL_BG = colors.HexColor("#f3f1ec")
+
+PAGE_W, PAGE_H = letter
+MARGIN_X = 42  # ~0.58 in
+MARGIN_TOP = 44
+MARGIN_BOT = 38
+CONTENT_W = PAGE_W - 2 * MARGIN_X
+
+# ---------------------------------------------------------------------------
+# Pure Helpers
+# ---------------------------------------------------------------------------
 
 def _is_number(val: Any) -> bool:
-    """Return True only for finite real numbers (excluding bool, NaN, inf)."""
     return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
 
 
 def _first_not_none(*values: Any) -> Any:
-    """Return the first value that is not None (preserves 0, 0.0, False, '')."""
     for v in values:
         if v is not None:
             return v
     return None
 
 
-def _safe_text(val: Any) -> str:
-    """Escape dynamic text for safe inclusion inside ReportLab Paragraph XML."""
+def _esc(val: Any) -> str:
     return xml_escape(str(val))
 
 
-def _fmt_num(val: Any, fmt: str = ".4f", na: str = "Not available") -> str:
-    """Format a finite numeric value without replacing missing values with defaults."""
-    if _is_number(val):
-        return format(float(val), fmt)
-    return na
+def _fmt_num(val: Any, fmt: str = ".3f", na: str = "—") -> str:
+    return format(float(val), fmt) if _is_number(val) else na
 
 
 def _fmt_int(val: Any, na: str = "—") -> str:
-    """Format an integer count while preserving zero."""
-    if _is_number(val):
-        return f"{int(val):,}"
-    return na
+    return f"{int(val):,}" if _is_number(val) else na
 
 
-# Mapping from authoritative Module 2/3 status strings (local_gap.py) to display label & color.
-_SUBGROUP_STATUS_DISPLAY: Dict[str, Tuple[str, str]] = {
-    "statistically_supported_missing": ("Confirmed Missing", "#dc2626"),
-    "statistically_supported_underrepresented": ("Confirmed Underrepresented", "#b45309"),
-    "statistically_supported_overrepresented": ("Confirmed Overrepresented", "#2563eb"),
-    "statistically_supported_divergence": ("Confirmed Divergence", "#b45309"),
-    "statistically_supported_novel": ("Confirmed Novel (Zero Ref)", "#2563eb"),
-    "statistically_supported_equivalence": ("Confirmed Equivalence", "#059669"),
-    "descriptive_gap_unconfirmed": ("Descriptive Gap (Unconfirmed)", "#64748b"),
-    "descriptively_missing_unconfirmed": ("Missing (Unconfirmed)", "#b45309"),
-    "descriptively_missing_low_support": ("Missing (Low Support)", "#b45309"),
-    "descriptively_novel_low_support": ("Novel (Low Support)", "#64748b"),
-    "descriptive_reporting_only": ("Descriptive Only", "#64748b"),
-    "indeterminate_evidence": ("Indeterminate Evidence", "#64748b"),
-    "unsupported_sample_size": ("Unsupported Sample Size", "#64748b"),
+def _fmt_pct(val: Any, digits: int = 1, na: str = "—") -> str:
+    if not _is_number(val):
+        return na
+    return f"{float(val) * 100:.{digits}f}%"
+
+
+def _fmt_signed(val: Any, digits: int = 3, suffix: str = "") -> str:
+    if not _is_number(val):
+        return "—"
+    v = float(val)
+    return f"{'+' if v > 0 else ''}{v:.{digits}f}{suffix}"
+
+
+def _fmt_date(raw: Any) -> str:
+    if not raw:
+        return datetime.now(timezone.utc).strftime("%B %d, %Y")
+    s = str(raw).strip()
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt.strftime("%B %d, %Y")
+    except Exception:
+        return s[:24]
+
+
+def _humanize_expr(raw: Any) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return "Unnamed group"
+    s = re.sub(r"\bsentinel_-?1\b", "not previously contacted", s, flags=re.I)
+    s = re.sub(r"\s*\bAND\b\s*", " & ", s, flags=re.I)
+    s = re.sub(r"\s*==\s*", ": ", s)
+    s = re.sub(r"\s*<=\s*", " ≤ ", s)
+    s = re.sub(r"\s*>=\s*", " ≥ ", s)
+    s = s.replace("__AND__", " & ").replace("_", " ")
+    s = re.sub(r"(\d)\.0\b", r"\1", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def _clip(text: str, max_len: int = 140) -> str:
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    return s if len(s) <= max_len else s[: max_len - 1].rstrip() + "…"
+
+
+# Friendly evidence labels (consistent across the whole report)
+_M2_STATUS_MAP: Dict[str, Tuple[str, colors.Color, int]] = {
+    "statistically_supported_missing": ("Confirmed Finding", RED, 0),
+    "statistically_supported_underrepresented": ("Confirmed Finding", AMBER, 1),
+    "statistically_supported_overrepresented": ("Confirmed Finding", AMBER, 2),
+    "statistically_supported_novel": ("Confirmed Finding", AMBER, 2),
+    "statistically_supported_divergence": ("Confirmed Finding", AMBER, 3),
+    "descriptively_missing_unconfirmed": ("Needs Review", AMBER, 4),
+    "descriptively_missing_low_support": ("Needs Review", AMBER, 4),
+    "statistically_supported_equivalence": ("Comparable", GREEN_OK, 7),
+    "descriptive_gap_unconfirmed": ("Exploratory Finding", MUTED, 5),
+    "descriptively_novel_low_support": ("Exploratory Finding", MUTED, 6),
+    "indeterminate_evidence": ("Needs Review", MUTED, 6),
+    "descriptive_reporting_only": ("Exploratory Finding", MUTED, 8),
+    "unsupported_sample_size": ("Insufficient Data", MUTED, 9),
 }
 
-# Statistical priority ordering for truncating large subgroup tables.
-_SUBGROUP_STATUS_PRIORITY: Dict[str, int] = {
-    "statistically_supported_missing": 0,
-    "statistically_supported_underrepresented": 1,
-    "statistically_supported_overrepresented": 2,
-    "statistically_supported_novel": 2,
-    "statistically_supported_divergence": 3,
-    "descriptively_missing_unconfirmed": 4,
-    "descriptively_missing_low_support": 4,
-    "statistically_supported_equivalence": 5,
-    "descriptive_gap_unconfirmed": 6,
-    "descriptively_novel_low_support": 7,
-    "indeterminate_evidence": 8,
-    "descriptive_reporting_only": 9,
-    "unsupported_sample_size": 10,
-}
 
-_SUPPORT_TIER_DISPLAY: Dict[str, str] = {
-    "tier_a3_inferential": "Inferential",
-    "tier_a2_descriptive": "Descriptive",
-    "tier_a1_unsupported": "Unsupported",
-    "tier_b3_inferential_novel": "Inferential (Novel)",
-    "tier_b2_descriptive_novel": "Descriptive (Novel)",
-    "tier_b1_unsupported_novel": "Unsupported (Novel)",
-}
-
-_SUMMARY_TABLE_LABELS: List[Tuple[str, str]] = [
-    ("statistically_supported_missing", "Confirmed Missing"),
-    ("statistically_supported_underrepresented", "Confirmed Underrepresented"),
-    ("statistically_supported_overrepresented", "Confirmed Overrepresented"),
-    ("statistically_supported_divergence", "Confirmed Divergence"),
-    ("statistically_supported_novel", "Confirmed Novel"),
-    ("statistically_supported_equivalence", "Confirmed Equivalence"),
-    ("descriptive_gap_unconfirmed", "Descriptive Gap (Unconfirmed)"),
-    ("descriptively_missing_unconfirmed", "Missing (Unconfirmed)"),
-    ("descriptively_missing_low_support", "Missing (Low Support)"),
-    ("descriptively_novel_low_support", "Novel (Low Support)"),
-    ("descriptive_reporting_only", "Descriptive Reporting Only"),
-    ("indeterminate_evidence", "Indeterminate Evidence"),
-    ("unsupported_sample_size", "Unsupported Sample Size"),
-]
+def _m2_direction_word(status: str) -> str:
+    if "missing" in status:
+        return "Absent"
+    if "underrepresented" in status:
+        return "Underrepresented"
+    if "overrepresented" in status:
+        return "Overrepresented"
+    if "novel" in status:
+        return "Only in synthetic"
+    if "divergence" in status:
+        return "Differs"
+    if "equivalence" in status:
+        return "Comparable"
+    return "Observed shift"
 
 
-class NumberedCanvas(canvas.Canvas):
-    """
-    Two-pass canvas that computes total page count dynamically
-    and draws running headers and 'Page X of Y' footers without
-    hardcoding unverified status claims.
-    """
+def _agq_evidence_label(raw: Any) -> Tuple[str, colors.Color]:
+    s = str(raw or "").strip().lower()
+    if s in ("supported", "confirmed"):
+        return ("Confirmed Finding", RED)
+    if s in ("needs review", "review"):
+        return ("Needs Review", AMBER)
+    return ("Exploratory Finding", MUTED)
 
-    def __init__(self, *args, footer_status: str = "", **kwargs):
+
+# ---------------------------------------------------------------------------
+# Running Header / Footer Canvas
+# ---------------------------------------------------------------------------
+
+class _AvishkarCanvas(canvas.Canvas):
+    def __init__(self, *args, session_id: str = "", **kwargs):
         super().__init__(*args, **kwargs)
         self._saved_page_states: List[Dict[str, Any]] = []
-        self._footer_status = footer_status
+        self._session_id = session_id
 
     def showPage(self):
         self._saved_page_states.append(dict(self.__dict__))
         self._startPage()
 
     def save(self):
-        num_pages = len(self._saved_page_states)
+        total = len(self._saved_page_states)
         for state in self._saved_page_states:
             self.__dict__.update(state)
-            self.draw_page_decorations(num_pages)
+            self._draw_chrome(total)
             super().showPage()
         super().save()
 
-    def draw_page_decorations(self, page_count: int):
+    def _draw_chrome(self, total_pages: int):
+        p = self._pageNumber
         self.saveState()
-        self.setFont("Helvetica", 8)
-        self.setFillColor(colors.HexColor("#64748b"))
-
         # Running header on pages 2+
-        if self._pageNumber > 1:
-            self.drawString(54, 752, "AuthentiCheck — Synthetic-Data Authenticity Gap Audit Report")
-            self.setStrokeColor(colors.HexColor("#e2e8f0"))
-            self.setLineWidth(0.6)
-            self.line(54, 746, 558, 746)
-
-        # Running footer on all pages (status-accurate, never falsely 'AUDIT-VERIFIED')
-        page_str = f"Page {self._pageNumber} of {page_count}"
-        footer_left = "Avishkar AuthentiCheck Report"
-        if self._footer_status:
-            footer_left += f" • Status: {self._footer_status}"
-        self.drawRightString(558, 34, page_str)
-        self.drawString(54, 34, footer_left)
-        self.setStrokeColor(colors.HexColor("#e2e8f0"))
-        self.setLineWidth(0.6)
-        self.line(54, 44, 558, 44)
+        if p > 1:
+            self.setStrokeColor(RULE)
+            self.setLineWidth(0.5)
+            self.line(MARGIN_X, PAGE_H - 34, PAGE_W - MARGIN_X, PAGE_H - 34)
+            self.setFillColor(FOREST)
+            self.setFont("Helvetica-Bold", 7.2)
+            self.drawString(MARGIN_X, PAGE_H - 28, "AVISHKAR")
+            self.setFillColor(MUTED)
+            self.setFont("Helvetica", 7.2)
+            self.drawString(MARGIN_X + 46, PAGE_H - 28, "·  Synthetic Dataset Audit Report")
+            if self._session_id:
+                self.drawRightString(PAGE_W - MARGIN_X, PAGE_H - 28, f"Ref: {self._session_id}")
+        # Running footer on all pages
+        self.setStrokeColor(RULE)
+        self.setLineWidth(0.5)
+        self.line(MARGIN_X, 30, PAGE_W - MARGIN_X, 30)
+        self.setFillColor(MUTED)
+        self.setFont("Helvetica", 7.2)
+        left_txt = "Avishkar · Synthetic Data Authenticity Assessment"
+        if self._session_id:
+            left_txt += f"  |  Session: {self._session_id}"
+        self.drawString(MARGIN_X, 19, left_txt)
+        self.drawRightString(PAGE_W - MARGIN_X, 19, f"Page {p} of {total_pages}")
         self.restoreState()
 
 
-class AuthentiCheckPdfGenerator:
-    """
-    Builds an evidence-based, multi-page PDF audit report using ReportLab flowables.
-    Reads strictly from authoritative upstream result schemas without fabricated fallbacks.
-    """
+# ---------------------------------------------------------------------------
+# Typography Styles
+# ---------------------------------------------------------------------------
 
-    MAX_SUBGROUP_ROWS = 10
+def _build_styles() -> Dict[str, ParagraphStyle]:
+    return {
+        "brand": ParagraphStyle("brand", fontName="Helvetica-Bold", fontSize=11, leading=13, textColor=colors.white, letterSpacing=1.2),
+        "brand_sub": ParagraphStyle("brand_sub", fontName="Helvetica", fontSize=8, leading=10, textColor=colors.HexColor("#cfe0d5")),
+        "cover_title": ParagraphStyle("cover_title", fontName="Helvetica-Bold", fontSize=20, leading=24, textColor=FOREST_DARK, spaceAfter=4),
+        "cover_sub": ParagraphStyle("cover_sub", fontName="Helvetica", fontSize=9.2, leading=13, textColor=MUTED, spaceAfter=8),
+        "sec_title": ParagraphStyle("sec_title", fontName="Helvetica-Bold", fontSize=14.2, leading=18, textColor=FOREST, spaceAfter=3),
+        "sec_intro": ParagraphStyle("sec_intro", fontName="Helvetica", fontSize=8.4, leading=11.5, textColor=MUTED, spaceAfter=7),
+        "h2": ParagraphStyle("h2", fontName="Helvetica-Bold", fontSize=9.8, leading=12.5, textColor=FOREST_DARK, spaceBefore=7, spaceAfter=3),
+        "body": ParagraphStyle("body", fontName="Helvetica", fontSize=8.6, leading=12.6, textColor=INK, spaceAfter=4),
+        "body_sm": ParagraphStyle("body_sm", fontName="Helvetica", fontSize=7.8, leading=10.8, textColor=MUTED, spaceAfter=3),
+        "kpi_label": ParagraphStyle("kpi_label", fontName="Helvetica-Bold", fontSize=6.8, leading=8.5, textColor=MUTED, spaceAfter=2),
+        "kpi_val": ParagraphStyle("kpi_val", fontName="Helvetica-Bold", fontSize=14, leading=16.5, textColor=FOREST_DARK),
+        "th": ParagraphStyle("th", fontName="Helvetica-Bold", fontSize=7.4, leading=9.5, textColor=FOREST_DARK),
+        "th_r": ParagraphStyle("th_r", fontName="Helvetica-Bold", fontSize=7.4, leading=9.5, textColor=FOREST_DARK, alignment=2),
+        "td": ParagraphStyle("td", fontName="Helvetica", fontSize=7.7, leading=10.3, textColor=INK),
+        "td_b": ParagraphStyle("td_b", fontName="Helvetica-Bold", fontSize=7.7, leading=10.3, textColor=FOREST_DARK),
+        "td_r": ParagraphStyle("td_r", fontName="Helvetica", fontSize=7.7, leading=10.3, textColor=INK, alignment=2),
+        "td_muted": ParagraphStyle("td_muted", fontName="Helvetica", fontSize=7.4, leading=9.8, textColor=MUTED),
+        "callout": ParagraphStyle("callout", fontName="Helvetica", fontSize=8.7, leading=13, textColor=FOREST_DARK),
+        "meta_lbl": ParagraphStyle("meta_lbl", fontName="Helvetica-Bold", fontSize=6.8, leading=8.5, textColor=MUTED),
+        "meta_val": ParagraphStyle("meta_val", fontName="Helvetica", fontSize=8.1, leading=10.5, textColor=FOREST_DARK),
+        "badge_ok": ParagraphStyle("badge_ok", fontName="Helvetica-Bold", fontSize=7.4, leading=9, textColor=GREEN_OK),
+        "badge_warn": ParagraphStyle("badge_warn", fontName="Helvetica-Bold", fontSize=7.4, leading=9, textColor=AMBER),
+        "badge_err": ParagraphStyle("badge_err", fontName="Helvetica-Bold", fontSize=7.4, leading=9, textColor=RED),
+        "badge_muted": ParagraphStyle("badge_muted", fontName="Helvetica-Bold", fontSize=7.4, leading=9, textColor=MUTED),
+        "bullet": ParagraphStyle("bullet", fontName="Helvetica", fontSize=8.4, leading=12, textColor=INK),
+    }
 
-    def __init__(self, session_data: Dict[str, Any]):
-        self.session = session_data if isinstance(session_data, dict) else {}
-        self.session_id = str(_first_not_none(self.session.get("id"), "unknown_session"))
-        self.session_name = str(_first_not_none(self.session.get("name"), "Unnamed Audit Session"))
-        raw_domain = self.session.get("domain")
-        self.domain = str(raw_domain).strip() if raw_domain else "Not specified"
-        self.is_benchmark = self.session.get("type") == "benchmark"
-        raw_created = self.session.get("created_at")
-        self.created_at = str(raw_created) if raw_created else "Not recorded"
-        self.config = self.session.get("config") if isinstance(self.session.get("config"), dict) else {}
 
-        # Analytical components (explicitly default to empty dicts only as containers, never fake values)
-        self.primary_report = self.session.get("primary_report") if isinstance(self.session.get("primary_report"), dict) else {}
-        self.global_fidelity = self.session.get("global_fidelity_cache") if isinstance(self.session.get("global_fidelity_cache"), dict) else {}
-        self.utility_results = self.session.get("utility_results") if isinstance(self.session.get("utility_results"), dict) else {}
-        self.knockouts = self.session.get("knockout_results") if isinstance(self.session.get("knockout_results"), dict) else {}
-        self.validation = self.session.get("validation_report") if isinstance(self.session.get("validation_report"), dict) else {}
+def _callout_box(text_html: str, st: Dict[str, ParagraphStyle], accent: colors.Color = FOREST, bg: colors.Color = IVORY) -> Table:
+    tbl = Table([[Paragraph(text_html, st["callout"])]], colWidths=[CONTENT_W])
+    tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), bg),
+        ("LINEBEFORE", (0, 0), (0, -1), 3, accent),
+        ("BOX", (0, 0), (-1, -1), 0.5, RULE),
+        ("LEFTPADDING", (0, 0), (-1, -1), 12),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+        ("TOPPADDING", (0, 0), (-1, -1), 9),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
+    ]))
+    return tbl
 
-        # Extract normalized, single-source-of-truth summaries shared across sections
-        self._m1 = self._extract_module1_metrics()
-        self._m23 = self._extract_module23_summary()
-        self._m4 = self._extract_module4_summary()
-        self._prov = self._extract_provenance_summary()
-        self._overall_status_label, self._overall_status_color = self._compute_overall_status()
 
-        # Palettes
-        self.c_primary = colors.HexColor("#0e3e2d")      # Deep Emerald
-        self.c_secondary = colors.HexColor("#0f172a")    # Slate 900
-        self.c_text = colors.HexColor("#1e293b")         # Slate 800
-        self.c_muted = colors.HexColor("#64748b")        # Slate 500
-        self.c_bg_subtle = colors.HexColor("#f8fafc")    # Slate 50
-        self.c_border = colors.HexColor("#e2e8f0")       # Slate 200
-        self.c_success = colors.HexColor("#059669")      # Emerald 600
-        self.c_warning = colors.HexColor("#b45309")      # Amber 700
-        self.c_danger = colors.HexColor("#dc2626")       # Red 600
+def _styled_table(rows: List[List[Any]], widths: Sequence[float], header_bg: colors.Color = SAGE_LIGHT, repeat_header: bool = True) -> Table:
+    tbl = Table(rows, colWidths=list(widths), repeatRows=1 if repeat_header else 0)
+    tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), header_bg),
+        ("LINEBELOW", (0, 0), (-1, 0), 0.9, FOREST),
+        ("LINEBELOW", (0, 1), (-1, -2), 0.4, RULE_LIGHT),
+        ("LINEBELOW", (0, -1), (-1, -1), 0.6, RULE),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, IVORY]),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ("TOPPADDING", (0, 0), (-1, -1), 3.6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3.6),
+    ]))
+    return tbl
 
-        self.styles = self._setup_styles()
 
-    # =========================================================================
-    # Extraction Helpers (Single Source of Truth Across All Sections)
-    # =========================================================================
-    def _extract_module1_metrics(self) -> Dict[str, Any]:
-        """
-        Extract real Module 1 metrics from GlobalFidelityReport / _format_global_fidelity_dict().
-        Canonical GFI scale is strictly [0, 100]; never infers scale from magnitude.
-        """
-        gf = self.global_fidelity
-        gfi_raw = gf.get("global_fidelity_index")
-        gfi_idx = gfi_raw if isinstance(gfi_raw, dict) else {}
+# ---------------------------------------------------------------------------
+# Vector Charts (ReportLab Drawings)
+# ---------------------------------------------------------------------------
 
-        # Canonical GFI score on [0, 100]
-        if isinstance(gfi_raw, dict):
-            gfi_score = gfi_raw.get("score")
-        elif _is_number(gfi_raw):
-            gfi_score = float(gfi_raw)
+def _make_feature_shift_chart(items: List[Dict[str, Any]]) -> Optional[Drawing]:
+    """Horizontal bar chart comparing normalized distribution shift for top features."""
+    if not items:
+        return None
+    top = items[:6]
+    height = max(112, 21 * len(top) + 38)
+    d = Drawing(CONTENT_W, height)
+    d.add(String(0, height - 12, "Largest Observed Feature Distribution Shifts (0 = identical, higher = larger shift)", fontName="Helvetica-Bold", fontSize=8, fillColor=FOREST_DARK))
+    d.add(String(0, height - 22, "Numerical features: normalized Wasserstein distance  ·  Categorical features: Total Variation Distance", fontName="Helvetica", fontSize=6.8, fillColor=MUTED))
+
+    chart = HorizontalBarChart()
+    chart.x = 128
+    chart.y = 22
+    chart.width = CONTENT_W - 165
+    chart.height = height - 54
+    vals = [max(0.0, min(1.0, float(x["dist"]))) for x in top]
+    # Reverse so largest appears at top
+    vals_rev = list(reversed(vals))
+    names_rev = [_clip(str(x["name"]), 22) for x in reversed(top)]
+    chart.data = [vals_rev]
+    chart.categoryAxis.categoryNames = names_rev
+    chart.categoryAxis.labels.fontName = "Helvetica"
+    chart.categoryAxis.labels.fontSize = 7.3
+    chart.categoryAxis.labels.fillColor = INK
+    chart.categoryAxis.strokeColor = RULE
+    chart.valueAxis.valueMin = 0
+    max_v = max(vals) if vals else 1.0
+    chart.valueAxis.valueMax = min(1.0, max(0.1, round(max_v * 1.2 + 0.02, 2)))
+    chart.valueAxis.valueStep = round(chart.valueAxis.valueMax / 4, 2) or 0.25
+    chart.valueAxis.labels.fontName = "Helvetica"
+    chart.valueAxis.labels.fontSize = 7
+    chart.valueAxis.labels.fillColor = MUTED
+    chart.valueAxis.strokeColor = RULE
+    chart.valueAxis.gridStrokeColor = RULE_LIGHT
+    chart.valueAxis.visibleGrid = True
+    chart.bars[0].fillColor = FOREST
+    chart.bars[0].strokeColor = None
+    chart.barLabelFormat = "%.3f"
+    chart.barLabels.nudge = 6
+    chart.barLabels.fontName = "Helvetica-Bold"
+    chart.barLabels.fontSize = 6.8
+    chart.barLabels.fillColor = FOREST_DARK
+    chart.groupSpacing = 6
+    chart.barSpacing = 1
+    d.add(chart)
+    return d
+
+
+def _make_utility_bar_chart(metrics: List[Dict[str, Any]], title: str) -> Optional[Drawing]:
+    """Grouped vertical bar chart for TRTR vs TSTR (0–1 bounded metrics only)."""
+    bounded = [m for m in metrics if not m.get("unbounded") and _is_number(m.get("real")) and _is_number(m.get("synth"))]
+    if not bounded:
+        return None
+    d = Drawing(CONTENT_W, 146)
+    d.add(String(0, 134, title, fontName="Helvetica-Bold", fontSize=8.0, fillColor=FOREST_DARK))
+    # Inline legend
+    d.add(Rect(CONTENT_W - 188, 132, 8, 8, fillColor=FOREST, strokeColor=None))
+    d.add(String(CONTENT_W - 176, 133, "Real-trained (TRTR)", fontName="Helvetica", fontSize=7.0, fillColor=INK))
+    d.add(Rect(CONTENT_W - 96, 132, 8, 8, fillColor=SAGE, strokeColor=None))
+    d.add(String(CONTENT_W - 84, 133, "Synth-trained (TSTR)", fontName="Helvetica", fontSize=7.0, fillColor=INK))
+
+    chart = VerticalBarChart()
+    chart.x = 34
+    chart.y = 22
+    chart.width = CONTENT_W - 50
+    chart.height = 98
+    chart.data = [
+        [float(m["real"]) for m in bounded],
+        [float(m["synth"]) for m in bounded],
+    ]
+    chart.categoryAxis.categoryNames = [m["name"] for m in bounded]
+    chart.categoryAxis.labels.fontName = "Helvetica"
+    chart.categoryAxis.labels.fontSize = 7.6
+    chart.categoryAxis.labels.fillColor = INK
+    chart.categoryAxis.strokeColor = RULE
+    min_val = min(min(float(m["real"]), float(m["synth"])) for m in bounded)
+    chart.valueAxis.valueMin = 0.0 if min_val >= 0 else round(min_val - 0.1, 1)
+    chart.valueAxis.valueMax = 1.0
+    chart.valueAxis.valueStep = 0.2
+    chart.valueAxis.labels.fontName = "Helvetica"
+    chart.valueAxis.labels.fontSize = 7
+    chart.valueAxis.labels.fillColor = MUTED
+    chart.valueAxis.strokeColor = RULE
+    chart.valueAxis.gridStrokeColor = RULE_LIGHT
+    chart.valueAxis.visibleGrid = True
+    chart.bars[0].fillColor = FOREST
+    chart.bars[0].strokeColor = None
+    chart.bars[1].fillColor = SAGE
+    chart.bars[1].strokeColor = None
+    chart.barSpacing = 3
+    chart.groupSpacing = 22
+    d.add(chart)
+    return d
+
+
+# ---------------------------------------------------------------------------
+# Data Extraction Layer (strictly persisted session data, zero fallbacks)
+# ---------------------------------------------------------------------------
+
+def _extract_datasets(session: Dict[str, Any]) -> Dict[str, Any]:
+    real_df = session.get("real_df")
+    synth_df = session.get("synth_df")
+    h_real = session.get("harmonized_real_df")
+    real_rows = _first_not_none(
+        real_df.shape[0] if real_df is not None else None,
+        session.get("real_row_count"),
+        (session.get("primary_report") or {}).get("reference_row_count"),
+    )
+    synth_rows = _first_not_none(
+        synth_df.shape[0] if synth_df is not None else None,
+        session.get("synth_row_count"),
+        (session.get("primary_report") or {}).get("synthetic_row_count"),
+    )
+    real_cols = real_df.shape[1] if real_df is not None else None
+    synth_cols = synth_df.shape[1] if synth_df is not None else None
+    matched_cols = h_real.shape[1] if h_real is not None else (
+        min(real_cols, synth_cols) if (_is_number(real_cols) and _is_number(synth_cols) and real_cols == synth_cols) else None
+    )
+    return {
+        "real_name": session.get("real_filename") or "Reference dataset",
+        "synth_name": session.get("synth_filename") or "Synthetic dataset",
+        "real_rows": real_rows,
+        "synth_rows": synth_rows,
+        "real_cols": real_cols,
+        "synth_cols": synth_cols,
+        "matched_cols": matched_cols,
+    }
+
+
+def _extract_m1(session: Dict[str, Any]) -> Dict[str, Any]:
+    cache = session.get("global_fidelity_cache")
+    if not isinstance(cache, dict) or not cache:
+        return {"available": False}
+    idx = cache.get("global_fidelity_index") or {}
+    score = idx.get("score")
+    if not _is_number(score) and not cache.get("numerical_metrics") and not cache.get("categorical_metrics"):
+        return {"available": False}
+
+    shifted: List[Dict[str, Any]] = []
+    for nm in cache.get("numerical_metrics") or []:
+        if not isinstance(nm, dict):
+            continue
+        w = _first_not_none(nm.get("normalized_wasserstein_distance"), nm.get("wasserstein_distance"))
+        shifted.append({
+            "name": nm.get("column") or "Feature",
+            "kind": "Numerical",
+            "real_val": f"mean {_fmt_num(nm.get('holdout_mean'), '.2f')}" if _is_number(nm.get("holdout_mean")) else "—",
+            "synth_val": f"mean {_fmt_num(nm.get('synthetic_mean'), '.2f')}" if _is_number(nm.get("synthetic_mean")) else "—",
+            "dist": float(w) if _is_number(w) else 0.0,
+            "diff_label": f"Shift {_fmt_num(w, '.3f')}" if _is_number(w) else "—",
+            "interp": _clip(nm.get("interpretation") or "Observed numerical distribution difference.", 120),
+        })
+    for cm in cache.get("categorical_metrics") or []:
+        if not isinstance(cm, dict):
+            continue
+        tvd = cm.get("tvd")
+        shifted.append({
+            "name": cm.get("column") or "Feature",
+            "kind": "Categorical",
+            "real_val": "Category mix",
+            "synth_val": f"{int(cm.get('novel_levels') or 0)} new / {int(cm.get('dropped_levels') or 0)} dropped" if (cm.get("novel_levels") or cm.get("dropped_levels")) else "Aligned categories",
+            "dist": float(tvd) if _is_number(tvd) else 0.0,
+            "diff_label": f"TVD {_fmt_num(tvd, '.3f')}" if _is_number(tvd) else "—",
+            "interp": _clip(cm.get("interpretation") or "Observed category proportion shift.", 120),
+        })
+    shifted.sort(key=lambda x: x["dist"], reverse=True)
+
+    return {
+        "available": True,
+        "score": float(score) if _is_number(score) else None,
+        "w_norm_mean": idx.get("w_norm_mean"),
+        "tvd_mean": _first_not_none(idx.get("tvd_mean"), cache.get("mean_categorical_tvd")),
+        "corr_err_f": idx.get("corr_err_f"),
+        "is_partial": bool(idx.get("is_partially_weighted")),
+        "has_critical": bool((idx.get("critical_defects") or {}).get("has_critical_defects")),
+        "num_count": cache.get("numerical_columns_count"),
+        "cat_count": cache.get("categorical_columns_count"),
+        "features": shifted,
+        "limitations": idx.get("limitations") or "",
+    }
+
+
+def _extract_m2(session: Dict[str, Any]) -> Dict[str, Any]:
+    pr = session.get("primary_report")
+    if not isinstance(pr, dict) or not pr:
+        return {"available": False}
+    st = pr.get("summary_table") or {}
+    confirmed_missing = int(st.get("statistically_supported_missing") or 0)
+    confirmed_under = int(st.get("statistically_supported_underrepresented") or 0)
+    confirmed_over = int(st.get("statistically_supported_overrepresented") or 0)
+    confirmed_div = int(st.get("statistically_supported_divergence") or 0)
+    confirmed_novel = int(st.get("statistically_supported_novel") or 0)
+    confirmed_eq = int(st.get("statistically_supported_equivalence") or 0)
+    confirmed_issues = confirmed_missing + confirmed_under + confirmed_over + confirmed_div + confirmed_novel
+    review_cnt = int(st.get("descriptively_missing_unconfirmed") or 0) + int(st.get("descriptively_missing_low_support") or 0) + int(st.get("indeterminate_evidence") or 0)
+    exploratory_cnt = int(st.get("descriptive_gap_unconfirmed") or 0) + int(st.get("descriptively_novel_low_support") or 0) + int(st.get("descriptive_reporting_only") or 0)
+
+    raw_sgs = [x for x in (pr.get("subgroup_results") or []) if isinstance(x, dict)]
+    raw_sgs.sort(key=lambda x: (
+        _M2_STATUS_MAP.get(str(x.get("status") or ""), ("", MUTED, 9))[2],
+        -abs(float(x["absolute_difference"])) if _is_number(x.get("absolute_difference")) else 0.0,
+    ))
+    return {
+        "available": True,
+        "total_mined": pr.get("total_candidates_mined"),
+        "evaluated": _first_not_none(pr.get("evaluated_subgroups_count"), len(raw_sgs)),
+        "inferential": pr.get("inferential_subgroups_count"),
+        "descriptive": pr.get("descriptive_subgroups_count"),
+        "unsupported": pr.get("unsupported_subgroups_count"),
+        "confirmed_missing": confirmed_missing,
+        "confirmed_under": confirmed_under,
+        "confirmed_over": confirmed_over,
+        "confirmed_div": confirmed_div,
+        "confirmed_eq": confirmed_eq,
+        "confirmed_issues": confirmed_issues,
+        "review_cnt": review_cnt,
+        "exploratory_cnt": exploratory_cnt,
+        "subgroups": raw_sgs,
+        "eval_mode": pr.get("evaluation_mode"),
+        "warnings": pr.get("warnings") or [],
+    }
+
+
+def _extract_m3(session: Dict[str, Any]) -> Dict[str, Any]:
+    gq = session.get("gap_quantification_cache")
+    if not isinstance(gq, dict) or not gq:
+        # Fallback: compute read-only if primary_report has data? Never fabricate — report unavailable.
+        return {"available": False}
+    if gq.get("has_active_audit") is False or str(gq.get("status") or "").lower() == "pending_audit":
+        return {"available": False}
+    summ = gq.get("audit_summary") or {}
+    findings = [x for x in (gq.get("findings") or []) if isinstance(x, dict)]
+    cat_counts: Dict[str, int] = {
+        "Groups less represented": 0,
+        "Different feature patterns": 0,
+        "Changed relationships": 0,
+        "Data rule violations": 0,
+    }
+    for c in (gq.get("gap_types_distribution") or {}).get("categories") or []:
+        k = c.get("name") or c.get("category")
+        if k in cat_counts:
+            cat_counts[k] = int(c.get("count") or 0)
+    if findings and sum(cat_counts.values()) == 0:
+        for f in findings:
+            k = f.get("gap_category")
+            if k in cat_counts:
+                cat_counts[k] += 1
+
+    ev_conf = sum(1 for f in findings if _agq_evidence_label(f.get("evidence_status"))[0] == "Confirmed Finding")
+    ev_rev = sum(1 for f in findings if _agq_evidence_label(f.get("evidence_status"))[0] == "Needs Review")
+    ev_exp = sum(1 for f in findings if _agq_evidence_label(f.get("evidence_status"))[0] == "Exploratory Finding")
+    ev_rank = {"Confirmed Finding": 0, "Needs Review": 1, "Exploratory Finding": 2}
+    findings.sort(key=lambda f: (ev_rank[_agq_evidence_label(f.get("evidence_status"))[0]], int(f.get("rank") or 9999)))
+
+    return {
+        "available": True,
+        "total": _first_not_none(summ.get("gaps_identified"), len(findings)),
+        "confirmed": ev_conf if findings else int(summ.get("supported_by_evidence") or 0),
+        "review": ev_rev,
+        "exploratory": ev_exp if findings else int(summ.get("exploratory_findings") or 0),
+        "affected_features": summ.get("affected_features_count"),
+        "omitted_rels": int(summ.get("relationship_findings_omitted") or 0),
+        "cat_counts": cat_counts,
+        "findings": findings,
+        "evidence_quality": gq.get("evidence_quality") or [],
+        "eval_mode": gq.get("evaluation_mode"),
+        "rel_family": summ.get("relationship_fdr_family_size"),
+        "num_family": summ.get("numeric_fdr_family_size"),
+    }
+
+
+def _extract_m4(session: Dict[str, Any]) -> Dict[str, Any]:
+    ur = session.get("utility_results")
+    if not isinstance(ur, dict) or not ur:
+        return {"status": "Not Evaluated", "reason": "Predictive utility evaluation was not run for this session."}
+    raw_st = str(ur.get("status") or "").lower()
+    if raw_st in ("failed", "error"):
+        return {"status": "Evaluation Failed", "reason": ur.get("message") or "Model evaluation failed."}
+    if raw_st in ("unavailable", "skipped", "ineligible"):
+        label = "Evaluation Unavailable" if raw_st in ("unavailable", "ineligible") else "Not Evaluated"
+        return {"status": label, "reason": ur.get("reason") or "No suitable prediction outcome was available for evaluation."}
+
+    task = str(ur.get("task_type") or "binary_classification").lower()
+    metrics: List[Dict[str, Any]] = []
+    test_n: Optional[int] = None
+    train_r: Optional[int] = None
+    train_s: Optional[int] = None
+    is_bench = False
+
+    if ur.get("trtr_baseline") and ur.get("tstr_synthetic"):
+        tr, ts = ur["trtr_baseline"], ur["tstr_synthetic"]
+        test_n = tr.get("test_samples")
+        train_r = tr.get("training_samples")
+        train_s = ts.get("training_samples")
+        if task == "regression":
+            specs = [("R² Score", "r2", False, False), ("RMSE", "rmse", True, True), ("MAE", "mae", True, True), ("Explained Variance", "explained_variance", False, False)]
+        elif task == "multiclass_classification":
+            specs = [("Balanced Accuracy", "balanced_accuracy", False, False), ("Macro F1", "macro_f1", False, False), ("Weighted F1", "weighted_f1", False, False), ("Accuracy", "accuracy", False, False)]
         else:
-            gfi_score = None
+            specs = [("Balanced Accuracy", "balanced_accuracy", False, False), ("Macro F1", "macro_f1", False, False), ("ROC-AUC", "roc_auc", False, False), ("PR-AUC", "pr_auc", False, False)]
+        for lbl, key, lower_better, unbounded in specs:
+            rv, sv = tr.get(key), ts.get(key)
+            if _is_number(rv) or _is_number(sv):
+                delta = (float(sv) - float(rv)) if (_is_number(rv) and _is_number(sv)) else None
+                metrics.append({"name": lbl, "real": rv, "synth": sv, "delta": delta, "lower_better": lower_better, "unbounded": unbounded})
+    elif ur.get("real_benchmark_trtr") and ur.get("synthetic_baseline_tstr"):
+        is_bench = True
+        br, bs = ur["real_benchmark_trtr"], ur["synthetic_baseline_tstr"]
+        test_n = br.get("test_samples")
+        train_r = br.get("training_samples")
+        train_s = bs.get("training_samples")
+        for lbl, key in [("Balanced Accuracy", "balanced_accuracy_mean"), ("Macro F1", "macro_f1_mean"), ("ROC-AUC", "roc_auc_mean"), ("PR-AUC", "pr_auc_mean")]:
+            rv, sv = br.get(key), bs.get(key)
+            if _is_number(rv) or _is_number(sv):
+                delta = (float(sv) - float(rv)) if (_is_number(rv) and _is_number(sv)) else None
+                metrics.append({"name": lbl, "real": rv, "synth": sv, "delta": delta, "lower_better": False, "unbounded": False})
+    else:
+        return {"status": "Not Evaluated", "reason": "No predictive evaluation metrics were recorded for this session."}
 
-        gfi_score = float(gfi_score) if _is_number(gfi_score) else None
+    m4r = ur.get("module4_result") or {}
+    subgroups = [x for x in (m4r.get("subgroup_results") or []) if isinstance(x, dict)]
+    prov = m4r.get("provenance_check") or m4r.get("provenance") or {}
+    return {
+        "status": "Evaluated",
+        "is_bench": is_bench,
+        "target": ur.get("target_column") or "outcome",
+        "task_label": {"binary_classification": "Binary Classification", "multiclass_classification": "Multiclass Classification", "regression": "Regression"}.get(task, task.replace("_", " ").title()),
+        "metrics": metrics,
+        "test_n": test_n,
+        "train_r": train_r,
+        "train_s": train_s,
+        "subgroups": subgroups,
+        "model_family": m4r.get("classifier_family") or ur.get("classifier_family") or ("HistGradientBoosting" if is_bench else None),
+        "seed": (m4r.get("task_config") or {}).get("random_state") or (ur.get("evaluation_seeds") if is_bench else None),
+        "prov_status": prov.get("status"),
+        "overlap_count": prov.get("exact_record_overlap_count"),
+        "size_matched": m4r.get("size_matched_comparison"),
+        "selection_rationale": ur.get("selection_rationale"),
+    }
 
-        tvd_mean = _first_not_none(gfi_idx.get("tvd_mean"), gf.get("mean_categorical_tvd"))
-        tvd_mean = float(tvd_mean) if _is_number(tvd_mean) else None
 
-        w_norm_mean = gfi_idx.get("w_norm_mean")
-        w_norm_mean = float(w_norm_mean) if _is_number(w_norm_mean) else None
+def _word_cap(text: str, max_words: int) -> str:
+    words = text.split()
+    return text if len(words) <= max_words else " ".join(words[:max_words]).rstrip(".,;") + "."
 
-        corr_err_f = gfi_idx.get("corr_err_f")
-        corr_err_f = float(corr_err_f) if _is_number(corr_err_f) else None
 
-        is_partially_weighted = bool(gfi_idx.get("is_partially_weighted", False))
-        gfi_status = gfi_idx.get("status")
-        sum_stats = gf.get("summary_statistics") if isinstance(gf.get("summary_statistics"), dict) else {}
+def _compose_m4_summary(m4: Dict[str, Any]) -> Tuple[str, str]:
+    """Return (short_result_label, accurate_interpretation)."""
+    if m4["status"] != "Evaluated":
+        return m4["status"], m4.get("reason") or "Predictive utility was not evaluated."
+    metrics = m4["metrics"]
+    favs = [(-m["delta"] if m["lower_better"] else m["delta"]) for m in metrics if _is_number(m["delta"])]
+    if not favs:
+        return "Evaluated", "Metrics were recorded, but direct real-versus-synthetic differences were unavailable."
+    higher = sum(1 for v in favs if v > 0.005)
+    lower = sum(1 for v in favs if v < -0.005)
+    dvals = [float(m["delta"]) for m in metrics if _is_number(m["delta"])]
+    dmin, dmax = min(dvals), max(dvals)
+    split_note = f"on {m4['test_n']:,} held-out real records" if _is_number(m4.get("test_n")) else "on the held-out real split"
 
-        max_miss_diff = _first_not_none(
-            gf.get("max_missing_rate_diff"),
-            sum_stats.get("max_missing_rate_diff"),
-            gfi_idx.get("max_missing_rate_diff"),
+    if lower == len(favs):
+        short = f"Lower utility ({_fmt_signed(dmin)} to {_fmt_signed(dmax)})"
+        interp = (
+            f"The synthetic-trained model scored lower than the real-trained baseline across all {len(favs)} displayed metrics "
+            f"{split_note} (differences from {_fmt_signed(dmin)} to {_fmt_signed(dmax)}). "
+            f"Downstream models trained solely on this synthetic dataset may lose predictive reliability."
         )
-        max_miss_diff = float(max_miss_diff) if _is_number(max_miss_diff) else None
-
-        max_w_norm = _first_not_none(
-            gf.get("max_numerical_w_norm"),
-            sum_stats.get("max_numerical_normalized_wasserstein_distance"),
-            gfi_idx.get("max_numerical_w_norm"),
+    elif higher == len(favs):
+        short = f"Higher on this split ({_fmt_signed(dmin)} to {_fmt_signed(dmax)})"
+        interp = (
+            f"The synthetic-trained model scored higher than the real-trained baseline across all {len(favs)} displayed metrics "
+            f"{split_note} (differences from {_fmt_signed(dmin)} to {_fmt_signed(dmax)}). "
+            f"This single audit does not establish that the synthetic data is generally superior or more authentic."
         )
-        max_w_norm = float(max_w_norm) if _is_number(max_w_norm) else None
-
-        max_tvd = _first_not_none(
-            gf.get("max_categorical_tvd"),
-            sum_stats.get("max_categorical_tvd"),
-            gfi_idx.get("max_categorical_tvd"),
+    elif higher > 0 or lower > 0:
+        short = f"Mixed ({higher} higher, {lower} lower)"
+        interp = (
+            f"Results were mixed {split_note}: the synthetic-trained model scored higher on {higher} of {len(favs)} metrics "
+            f"and lower on {lower} (range {_fmt_signed(dmin)} to {_fmt_signed(dmax)})."
         )
-        max_tvd = float(max_tvd) if _is_number(max_tvd) else None
-
-        max_assoc_diff = _first_not_none(
-            gf.get("max_association_diff"),
-            sum_stats.get("max_association_difference"),
-            gfi_idx.get("max_association_diff"),
+    else:
+        short = "Close point estimates"
+        interp = (
+            f"Differences across displayed metrics were within ±0.005 {split_note}. "
+            f"Close point estimates alone do not establish statistical equivalence across all use cases."
         )
-        max_assoc_diff = float(max_assoc_diff) if _is_number(max_assoc_diff) else None
-
-        integ = gf.get("domain_integrity") if isinstance(gf.get("domain_integrity"), dict) else (
-            gf.get("data_integrity") if isinstance(gf.get("data_integrity"), dict) else {}
-        )
-        # S3A-D2: Track synthetic violations separately from reference-data anomalies
-        integ_viols = integ.get("with_synthetic_violations")
-        if integ_viols is None:
-            integ_viols = integ.get("with_violations")
-        integ_viols = int(integ_viols) if _is_number(integ_viols) else None
-        integ_affected = integ.get("affected_records")
-        integ_affected = int(integ_affected) if _is_number(integ_affected) else None
-        real_integ_viols = integ.get("with_real_violations")
-        real_integ_viols = int(real_integ_viols) if _is_number(real_integ_viols) else 0
-
-        crit = _first_not_none(gf.get("critical_defects"), gfi_idx.get("critical_defects"))
-        if isinstance(crit, dict):
-            has_crit = bool(crit.get("has_critical_defects", False))
-            crit_detail = crit
-        else:
-            has_crit = bool(
-                (max_miss_diff is not None and max_miss_diff >= 0.05)
-                or (max_w_norm is not None and max_w_norm >= 0.50)
-                or (max_tvd is not None and max_tvd >= 0.20)
-                or (max_assoc_diff is not None and max_assoc_diff >= 0.30)
-                or (integ_viols is not None and integ_viols > 0)
-            )
-            crit_detail = {}
-
-        has_any = any(v is not None for v in (gfi_score, tvd_mean, w_norm_mean, corr_err_f, max_miss_diff))
-
-        return {
-            "available": has_any,
-            "gfi_score_100": gfi_score,
-            "gfi_status": gfi_status,
-            "is_partially_weighted": is_partially_weighted,
-            "tvd_mean": tvd_mean,
-            "w_norm_mean": w_norm_mean,
-            "corr_err_f": corr_err_f,
-            "max_missing_rate_diff": max_miss_diff,
-            "max_w_norm": max_w_norm,
-            "max_tvd": max_tvd,
-            "max_assoc_diff": max_assoc_diff,
-            "integ_viols": integ_viols,
-            "integ_affected": integ_affected,
-            "real_integ_viols": real_integ_viols,
-            "has_critical_defects": has_crit,
-            "critical_defects": crit_detail,
-            "limitations": gfi_idx.get("limitations"),
-        }
-
-    def _normalize_subgroup(self, sg: Any) -> Dict[str, Any]:
-        """Normalize a SubgroupMetricResult dict or object using real upstream fields."""
-        if isinstance(sg, dict):
-            d = sg
-        elif hasattr(sg, "to_dict"):
-            d = sg.to_dict()
-        else:
-            d = {}
-
-        sub_meta = d.get("subgroup") if isinstance(d.get("subgroup"), dict) else {}
-        description = _first_not_none(
-            sub_meta.get("description"),
-            sub_meta.get("subgroup_id"),
-            d.get("subgroup_id"),
-            d.get("description"),
-        )
-        description = str(description) if description is not None else "Unnamed subgroup"
-
-        raw_tier = d.get("support_tier")
-        tier_display = _SUPPORT_TIER_DISPLAY.get(str(raw_tier), str(raw_tier)) if raw_tier else "Not specified"
-
-        r_cnt = d.get("reference_count")
-        r_cnt = int(r_cnt) if _is_number(r_cnt) else None
-        s_cnt = d.get("synthetic_count")
-        s_cnt = int(s_cnt) if _is_number(s_cnt) else None
-
-        rr = d.get("relative_representation_ratio")
-        rr = float(rr) if _is_number(rr) else None
-
-        abs_diff = d.get("absolute_difference")
-        abs_diff = float(abs_diff) if _is_number(abs_diff) else None
-
-        ci95 = d.get("ci_absolute_difference_95")
-        if isinstance(ci95, (list, tuple)) and len(ci95) == 2 and _is_number(ci95[0]) and _is_number(ci95[1]):
-            ci95_pair: Optional[Tuple[float, float]] = (float(ci95[0]), float(ci95[1]))
-        else:
-            ci95_pair = None
-
-        gap_p_adj = d.get("gap_p_value_adjusted_bh")
-        gap_p_adj = float(gap_p_adj) if _is_number(gap_p_adj) else None
-
-        tost_p_adj = d.get("tost_p_value_adjusted_bh")
-        tost_p_adj = float(tost_p_adj) if _is_number(tost_p_adj) else None
-
-        raw_status = d.get("status")
-        status_key = str(raw_status) if raw_status else None
-        if status_key and status_key in _SUBGROUP_STATUS_DISPLAY:
-            status_label, status_color = _SUBGROUP_STATUS_DISPLAY[status_key]
-        elif status_key:
-            status_label, status_color = (status_key.replace("_", " ").capitalize(), "#64748b")
-        else:
-            status_label, status_color = ("Status unavailable", "#64748b")
-
-        return {
-            "description": description,
-            "tier_display": tier_display,
-            "reference_count": r_cnt,
-            "synthetic_count": s_cnt,
-            "rr": rr,
-            "absolute_difference": abs_diff,
-            "ci_95": ci95_pair,
-            "gap_p_adj": gap_p_adj,
-            "tost_p_adj": tost_p_adj,
-            "status_key": status_key,
-            "status_label": status_label,
-            "status_color": status_color,
-            "priority": _SUBGROUP_STATUS_PRIORITY.get(status_key or "", 99),
-        }
-
-    def _extract_module23_summary(self) -> Dict[str, Any]:
-        """Extract real Module 2 & 3 counts and prioritized subgroups."""
-        rep = self.primary_report
-        raw_subgroups = rep.get("subgroup_results") if isinstance(rep.get("subgroup_results"), list) else []
-        subgroups = [self._normalize_subgroup(sg) for sg in raw_subgroups]
-
-        # Defensible statistical priority sort: confirmed missing/under/over/div first, then lowest adjusted p, then |Δp|
-        subgroups_sorted = sorted(
-            subgroups,
-            key=lambda s: (
-                s["priority"],
-                s["gap_p_adj"] if s["gap_p_adj"] is not None else 2.0,
-                -(abs(s["absolute_difference"]) if s["absolute_difference"] is not None else -1.0),
-                s["description"],
-            ),
-        )
-
-        summary_tbl = rep.get("summary_table") if isinstance(rep.get("summary_table"), dict) else {}
-        total_candidates = rep.get("total_candidates_mined")
-        total_candidates = int(total_candidates) if _is_number(total_candidates) else None
-        eval_count = rep.get("evaluated_subgroups_count")
-        eval_count = int(eval_count) if _is_number(eval_count) else None
-        inf_count = rep.get("inferential_subgroups_count")
-        inf_count = int(inf_count) if _is_number(inf_count) else None
-        desc_count = rep.get("descriptive_subgroups_count")
-        desc_count = int(desc_count) if _is_number(desc_count) else None
-        unsupp_count = rep.get("unsupported_subgroups_count")
-        unsupp_count = int(unsupp_count) if _is_number(unsupp_count) else None
-
-        warnings = rep.get("warnings") if isinstance(rep.get("warnings"), list) else []
-
-        def _sum_count(key: str) -> Optional[int]:
-            v = summary_tbl.get(key)
-            return int(v) if _is_number(v) else None
-
-        available = bool(
-            subgroups_sorted
-            or summary_tbl
-            or total_candidates is not None
-            or eval_count is not None
-        )
-
-        return {
-            "available": available,
-            "evaluation_mode": rep.get("evaluation_mode"),
-            "is_independent_confirmation": rep.get("is_independent_confirmation"),
-            "discovery_row_count": int(rep["discovery_row_count"]) if _is_number(rep.get("discovery_row_count")) else None,
-            "confirmation_row_count": int(rep["confirmation_row_count"]) if _is_number(rep.get("confirmation_row_count")) else None,
-            "total_candidates": total_candidates,
-            "evaluated_count": eval_count,
-            "inferential_count": inf_count,
-            "descriptive_count": desc_count,
-            "unsupported_count": unsupp_count,
-            "summary_table": summary_tbl,
-            "n_missing": _sum_count("statistically_supported_missing"),
-            "n_under": _sum_count("statistically_supported_underrepresented"),
-            "n_over": _sum_count("statistically_supported_overrepresented"),
-            "n_div": _sum_count("statistically_supported_divergence"),
-            "n_novel": _sum_count("statistically_supported_novel"),
-            "n_equiv": _sum_count("statistically_supported_equivalence"),
-            "n_indeterminate": _sum_count("indeterminate_evidence"),
-            "subgroups_sorted": subgroups_sorted,
-            "warnings": [str(w) for w in warnings],
-        }
-
-    def _extract_module4_summary(self) -> Dict[str, Any]:
-        """
-        Extract real Module 4 downstream utility results without fabricating values.
-        Computes gaps from raw unrounded floats before formatting.
-        """
-        ut = self.utility_results
-        raw_status = str(ut.get("status")).strip().lower() if ut.get("status") else None
-        reason = _first_not_none(ut.get("reason"), ut.get("message"))
-
-        if not ut:
-            return {"state": "unavailable", "status": None, "reason": "No downstream utility results recorded.", "metrics": {}, "protocol_notes": []}
-
-        if raw_status in ("skipped", "ineligible", "error", "failed"):
-            return {
-                "state": raw_status,
-                "status": raw_status,
-                "reason": str(reason) if reason else f"Module 4 status: {raw_status}.",
-                "metrics": {},
-                "protocol_notes": [],
-            }
-
-        # Prefer the single authoritative Module4Evaluator result when it carries metrics
-        m4_res = ut.get("module4_result") if isinstance(ut.get("module4_result"), dict) else {}
-        m4_status = str(m4_res.get("status")).strip().upper() if m4_res.get("status") else None
-
-        if m4_status == "FAILED" and raw_status not in ("skipped", "ineligible"):
-            m4_errs = m4_res.get("validation_errors") if isinstance(m4_res.get("validation_errors"), list) else []
-            fail_reason = "; ".join(str(e) for e in m4_errs) if m4_errs else (str(reason) if reason else "Module 4 evaluation failed.")
-            return {
-                "state": "failed",
-                "status": "failed",
-                "reason": fail_reason,
-                "metrics": {},
-                "protocol_notes": [],
-            }
-
-        if isinstance(m4_res.get("overall_real_metrics"), dict) or isinstance(m4_res.get("overall_synthetic_metrics"), dict):
-            trtr = m4_res.get("overall_real_metrics") if isinstance(m4_res.get("overall_real_metrics"), dict) else {}
-            tstr = m4_res.get("overall_synthetic_metrics") if isinstance(m4_res.get("overall_synthetic_metrics"), dict) else {}
-            schema_kind = "authoritative_module4"
-        elif isinstance(ut.get("trtr_baseline"), dict) or isinstance(ut.get("tstr_synthetic"), dict):
-            trtr = ut.get("trtr_baseline") if isinstance(ut.get("trtr_baseline"), dict) else {}
-            tstr = ut.get("tstr_synthetic") if isinstance(ut.get("tstr_synthetic"), dict) else {}
-            schema_kind = "legacy_summary"
-        elif isinstance(ut.get("real_benchmark_trtr"), dict) or isinstance(ut.get("synthetic_baseline_tstr"), dict):
-            trtr = ut.get("real_benchmark_trtr") if isinstance(ut.get("real_benchmark_trtr"), dict) else {}
-            tstr = ut.get("synthetic_baseline_tstr") if isinstance(ut.get("synthetic_baseline_tstr"), dict) else {}
-            schema_kind = "benchmark_json"
-        else:
-            return {
-                "state": "unavailable",
-                "status": raw_status,
-                "reason": str(reason) if reason else "Downstream utility payload contains no recognized TRTR/TSTR metrics.",
-                "metrics": {},
-                "protocol_notes": [],
-            }
-
-        diff_dict = ut.get("utility_difference") if isinstance(ut.get("utility_difference"), dict) else {}
-
-        metric_specs = [
-            ("balanced_accuracy", "Balanced Accuracy", "balanced_accuracy", "balanced_accuracy_mean", "balanced_accuracy_gap"),
-            ("macro_f1", "Macro F1-Score", "macro_f1", "macro_f1_mean", "macro_f1_gap"),
-            ("roc_auc", "ROC-AUC (Discriminative)", "roc_auc", "roc_auc_mean", "roc_auc_gap"),
-            ("pr_auc", "PR-AUC (Precision-Recall)", "pr_auc", "pr_auc_mean", "pr_auc_gap"),
-        ]
-
-        metrics: Dict[str, Dict[str, Any]] = {}
-        has_any_metric = False
-        for key, label, k_plain, k_mean, k_gap in metric_specs:
-            r_raw = _first_not_none(trtr.get(k_plain), trtr.get(k_mean))
-            s_raw = _first_not_none(tstr.get(k_plain), tstr.get(k_mean))
-            r_val = float(r_raw) if _is_number(r_raw) else None
-            s_val = float(s_raw) if _is_number(s_raw) else None
-
-            # Always prefer unrounded difference computed directly from raw values when both exist
-            if r_val is not None and s_val is not None:
-                d_val: Optional[float] = s_val - r_val
-            else:
-                d_raw = diff_dict.get(k_gap)
-                d_val = float(d_raw) if _is_number(d_raw) else None
-
-            if any(v is not None for v in (r_val, s_val, d_val)):
-                has_any_metric = True
-
-            metrics[key] = {
-                "label": label,
-                "trtr": r_val,
-                "tstr": s_val,
-                "gap": d_val,
-            }
-
-        if not has_any_metric:
-            return {
-                "state": "unavailable",
-                "status": raw_status,
-                "reason": "TRTR/TSTR containers present, but no finite metric values were recorded.",
-                "metrics": {},
-                "protocol_notes": [],
-            }
-
-        protocol_notes: List[str] = []
-        trtr_train_n = trtr.get("training_samples") if _is_number(trtr.get("training_samples")) else None
-        tstr_train_n = tstr.get("training_samples") if _is_number(tstr.get("training_samples")) else None
-        test_n = _first_not_none(
-            trtr.get("test_samples") if _is_number(trtr.get("test_samples")) else None,
-            tstr.get("test_samples") if _is_number(tstr.get("test_samples")) else None,
-        )
-        seeds = ut.get("evaluation_seeds") if isinstance(ut.get("evaluation_seeds"), list) else None
-
-        if schema_kind == "benchmark_json":
-            if trtr_train_n is not None and tstr_train_n is not None:
-                ratio = (float(trtr_train_n) / float(tstr_train_n)) if tstr_train_n > 0 else None
-                ratio_note = f" ({ratio:.1f}x training-size asymmetry)" if ratio and (ratio >= 1.5 or ratio <= 0.67) else ""
-                protocol_notes.append(
-                    f"Benchmark artifact training sizes: TRTR={int(trtr_train_n):,}, "
-                    f"TSTR={int(tstr_train_n):,}{ratio_note}; test set={_fmt_int(test_n)} rows."
-                )
-            if seeds:
-                protocol_notes.append(f"Evaluation seeds recorded: {', '.join(str(s) for s in seeds)}.")
-            if trtr_train_n is not None and tstr_train_n is not None and abs(trtr_train_n - tstr_train_n) > 0:
-                protocol_notes.append(
-                    "Observed TRTR–TSTR gaps reflect both synthetic data quality and unequal training sample sizes; "
-                    "they should not be read as a size-matched causal comparison."
-                )
-        elif schema_kind == "authoritative_module4":
-            if m4_res.get("protocol_summary"):
-                protocol_notes.append(str(m4_res["protocol_summary"]))
-            if ut.get("positive_label_selection_note"):
-                protocol_notes.append(str(ut["positive_label_selection_note"]))
-            sm = m4_res.get("size_matched_comparison")
-            if isinstance(sm, dict) and sm.get("disclosure"):
-                protocol_notes.append(str(sm["disclosure"]))
-            for lim in (m4_res.get("validation_warnings") or [])[:4]:
-                protocol_notes.append(f"Warning: {lim}")
-        elif schema_kind == "legacy_summary":
-            protocol_notes.append(
-                "Source container: top-level trtr_baseline/tstr_synthetic summary (no typed module4_result metrics attached)."
-            )
-
-        if ut.get("scientific_notes"):
-            protocol_notes.append(str(ut["scientific_notes"]))
-
-        return {
-            "state": "computed",
-            "status": raw_status or "completed",
-            "schema_kind": schema_kind,
-            "target_column": ut.get("target_column"),
-            "metrics": metrics,
-            "protocol_notes": protocol_notes,
-            "reason": None,
-        }
-
-    def _extract_provenance_summary(self) -> Dict[str, Any]:
-        """Extract provenance check without ever defaulting missing overlaps to zero."""
-        m4_res = self.utility_results.get("module4_result") if isinstance(self.utility_results.get("module4_result"), dict) else {}
-        prov = (
-            m4_res.get("provenance_check")
-            if isinstance(m4_res.get("provenance_check"), dict)
-            else (
-                m4_res.get("provenance")
-                if isinstance(m4_res.get("provenance"), dict)
-                else (
-                    self.utility_results.get("provenance_check")
-                    if isinstance(self.utility_results.get("provenance_check"), dict)
-                    else None
-                )
-            )
-        )
-
-        if not prov:
-            return {
-                "state": "unavailable",
-                "status_label": "Unverified (not performed)",
-                "color": "#64748b",
-                "overlap_count": None,
-                "details": "No provenance check result was recorded for this session. Test-set isolation is not verified.",
-                "limitation": "Zero overlap cannot be assumed when provenance verification has not been executed.",
-            }
-
-        raw_status = str(prov.get("status")).strip().lower() if prov.get("status") else None
-        overlap_raw = prov.get("exact_record_overlap_count")
-        overlap_cnt = int(overlap_raw) if _is_number(overlap_raw) else None
-        leakage_detected = bool(prov.get("leakage_risk_detected", False))
-        details = str(prov.get("details")) if prov.get("details") else ""
-        limitation = str(prov.get("limitation_note")) if prov.get("limitation_note") else ""
-
-        if raw_status == "failed" or leakage_detected or (overlap_cnt is not None and overlap_cnt > 0):
-            return {
-                "state": "failed",
-                "status_label": "FAILED — Leakage / Overlap Risk",
-                "color": "#dc2626",
-                "overlap_count": overlap_cnt,
-                "details": details or "Leakage risk or exact record overlap was detected.",
-                "limitation": limitation or "Results may be compromised by train/test contamination or generator exposure.",
-            }
-
-        if raw_status == "review_required":
-            return {
-                "state": "review_required",
-                "status_label": "Review Required",
-                "color": "#b45309",
-                "overlap_count": overlap_cnt,
-                "details": details or "Generator provenance is incomplete or unknown; test-set isolation cannot be confirmed.",
-                "limitation": limitation or "Zero exact record overlap does not prove the generator was isolated from the test split.",
-            }
-
-        if raw_status == "passed" and overlap_cnt == 0:
-            return {
-                "state": "passed",
-                "status_label": "Passed (Zero Exact Overlap)",
-                "color": "#059669",
-                "overlap_count": 0,
-                "details": details or "Recorded provenance check reports passed status with 0 exact record overlaps.",
-                "limitation": limitation or "Zero exact record overlap does not prove formal differential privacy or rule out non-exact generator memorization.",
-            }
-
-        return {
-            "state": "unverified",
-            "status_label": f"Unverified ({raw_status or 'unknown status'})",
-            "color": "#64748b",
-            "overlap_count": overlap_cnt,
-            "details": details or "Provenance check status is incomplete or did not confirm zero-overlap isolation.",
-            "limitation": limitation or "Zero exact record overlap does not prove absence of generator leakage.",
-        }
-
-    def _compute_overall_status(self) -> Tuple[str, str]:
-        """Compute honest overall report status strictly from actual module states."""
-        m1_ok = self._m1["available"]
-        m23_ok = self._m23["available"]
-        m4_state = self._m4["state"]
-        prov_state = self._prov["state"]
-
-        if m4_state in ("error", "failed") or prov_state == "failed":
-            return ("FAILED / RISK DETECTED", "#dc2626")
-
-        if not m1_ok and not m23_ok and m4_state != "computed":
-            return ("INCOMPLETE (NO RESULTS)", "#dc2626")
-
-        if m1_ok and m23_ok and m4_state == "computed":
-            if (
-                prov_state == "passed"
-                and not self._m23["warnings"]
-                and not self._m1["is_partially_weighted"]
-                and not self._m1["has_critical_defects"]
-            ):
-                return ("COMPLETED (PROVENANCE PASSED)", "#059669")
-            return ("COMPLETED WITH LIMITATIONS", "#b45309")
-
-        return ("PARTIAL / INCOMPLETE", "#b45309")
-
-    def _setup_styles(self) -> Dict[str, ParagraphStyle]:
-        base_styles = getSampleStyleSheet()
-        return {
-            "DocTitle": ParagraphStyle(
-                "DocTitle",
-                parent=base_styles["Heading1"],
-                fontName="Helvetica-Bold",
-                fontSize=20,
-                leading=24,
-                textColor=self.c_primary,
-                spaceAfter=4,
-            ),
-            "DocSubtitle": ParagraphStyle(
-                "DocSubtitle",
-                parent=base_styles["Normal"],
-                fontName="Helvetica",
-                fontSize=10,
-                leading=14,
-                textColor=self.c_muted,
-                spaceAfter=12,
-            ),
-            "SectionHeading": ParagraphStyle(
-                "SectionHeading",
-                parent=base_styles["Heading2"],
-                fontName="Helvetica-Bold",
-                fontSize=13,
-                leading=17,
-                textColor=self.c_primary,
-                spaceBefore=14,
-                spaceAfter=6,
-                keepWithNext=True,
-            ),
-            "SubSectionHeading": ParagraphStyle(
-                "SubSectionHeading",
-                parent=base_styles["Heading3"],
-                fontName="Helvetica-Bold",
-                fontSize=9.5,
-                leading=13,
-                textColor=self.c_secondary,
-                spaceBefore=8,
-                spaceAfter=4,
-                keepWithNext=True,
-            ),
-            "Body": ParagraphStyle(
-                "Body",
-                parent=base_styles["Normal"],
-                fontName="Helvetica",
-                fontSize=8.5,
-                leading=12,
-                textColor=self.c_text,
-                spaceAfter=6,
-            ),
-            "BodyMuted": ParagraphStyle(
-                "BodyMuted",
-                parent=base_styles["Normal"],
-                fontName="Helvetica",
-                fontSize=8,
-                leading=11,
-                textColor=self.c_muted,
-                spaceAfter=4,
-            ),
-            "TableHeader": ParagraphStyle(
-                "TableHeader",
-                parent=base_styles["Normal"],
-                fontName="Helvetica-Bold",
-                fontSize=7.5,
-                leading=10,
-                textColor=colors.white,
-                alignment=0,
-            ),
-            "TableCell": ParagraphStyle(
-                "TableCell",
-                parent=base_styles["Normal"],
-                fontName="Helvetica",
-                fontSize=7.3,
-                leading=9.6,
-                textColor=self.c_text,
-                alignment=0,
-            ),
-            "TableCellBold": ParagraphStyle(
-                "TableCellBold",
-                parent=base_styles["Normal"],
-                fontName="Helvetica-Bold",
-                fontSize=7.3,
-                leading=9.6,
-                textColor=self.c_secondary,
-                alignment=0,
-            ),
-            "TableCellNum": ParagraphStyle(
-                "TableCellNum",
-                parent=base_styles["Normal"],
-                fontName="Helvetica",
-                fontSize=7.3,
-                leading=9.6,
-                textColor=self.c_text,
-                alignment=2,
-            ),
-            "TableCellCode": ParagraphStyle(
-                "TableCellCode",
-                parent=base_styles["Normal"],
-                fontName="Courier",
-                fontSize=6.8,
-                leading=8.8,
-                textColor=self.c_secondary,
-            ),
-            "CalloutText": ParagraphStyle(
-                "CalloutText",
-                parent=base_styles["Normal"],
-                fontName="Helvetica",
-                fontSize=8.3,
-                leading=12,
-                textColor=self.c_text,
-            ),
-            "MetaKey": ParagraphStyle(
-                "MetaKey",
-                fontName="Helvetica-Bold",
-                fontSize=8,
-                leading=11,
-                textColor=self.c_muted,
-            ),
-            "MetaVal": ParagraphStyle(
-                "MetaVal",
-                fontName="Helvetica",
-                fontSize=8,
-                leading=11,
-                textColor=self.c_secondary,
-            ),
-        }
-
-    def build_pdf(self) -> io.BytesIO:
-        buffer = io.BytesIO()
-        doc = SimpleDocTemplate(
-            buffer,
-            pagesize=letter,
-            leftMargin=54,
-            rightMargin=54,
-            topMargin=54,
-            bottomMargin=54,
-        )
-
-        story: List[Any] = []
-        story.extend(self._build_header())
-        story.append(Spacer(1, 10))
-        story.extend(self._build_executive_summary())
-        story.append(Spacer(1, 12))
-        story.extend(self._build_module1_section())
-        story.append(Spacer(1, 12))
-        story.extend(self._build_module2_section())
-        story.append(Spacer(1, 12))
-        story.extend(self._build_module3_section())
-        story.append(Spacer(1, 12))
-        story.extend(self._build_module4_section())
-        story.append(Spacer(1, 12))
-        story.extend(self._build_interpretation_section())
-        story.append(Spacer(1, 12))
-        story.extend(self._build_methodology_section())
-
-        footer_status = self._overall_status_label
-        doc.build(story, canvasmaker=lambda *a, **kw: NumberedCanvas(*a, footer_status=footer_status, **kw))
-        buffer.seek(0)
-        return buffer
-
-    # =========================================================================
-    # Section 1: Header Block
-    # =========================================================================
-    def _build_header(self) -> List[Any]:
-        elements: List[Any] = []
-        elements.append(Paragraph("AUTHENTICHECK AUDIT REPORT", self.styles["DocTitle"]))
-        elements.append(
-            Paragraph(
-                "Empirical Evaluation of Synthetic Data Authenticity, Local Reality Coverage &amp; Downstream Utility",
-                self.styles["DocSubtitle"],
-            )
-        )
-        elements.append(HRFlowable(width="100%", thickness=1.5, color=self.c_primary, spaceBefore=0, spaceAfter=8))
-
-        real_fn = _safe_text(_first_not_none(self.session.get("real_filename"), "Not recorded"))
-        synth_fn = _safe_text(_first_not_none(self.session.get("synth_filename"), "Not recorded"))
-
-        real_df = self.session.get("real_df")
-        synth_df = self.session.get("synth_df")
-        r_rows_raw = _first_not_none(
-            self.session.get("real_rows"),
-            len(real_df) if real_df is not None else None,
-        )
-        s_rows_raw = _first_not_none(
-            self.session.get("synthetic_rows"),
-            len(synth_df) if synth_df is not None else None,
-        )
-        r_rows_str = f"{_fmt_int(r_rows_raw)} rows" if _is_number(r_rows_raw) else "row count unavailable"
-        s_rows_str = f"{_fmt_int(s_rows_raw)} rows" if _is_number(s_rows_raw) else "row count unavailable"
-
-        eq_delta = self.config.get("equivalence_delta")
-        if _is_number(eq_delta):
-            spec_str = f"BH FDR q=0.05, TOST ±{float(eq_delta):.3f}"
-        else:
-            spec_str = "BH FDR q=0.05, TOST margin not recorded"
-
-        seeds = self.utility_results.get("evaluation_seeds") if isinstance(self.utility_results.get("evaluation_seeds"), list) else None
-        if seeds:
-            seed_str = f"Seeds: {_safe_text(', '.join(str(s) for s in seeds))}"
-        elif _is_number(self.config.get("random_state")):
-            seed_str = f"<code>random_state={int(self.config['random_state'])}</code>"
-        else:
-            seed_str = "Not recorded"
-
-        meta_data = [
-            [
-                Paragraph("<b>Audit Session:</b>", self.styles["MetaKey"]),
-                Paragraph(f"{_safe_text(self.session_name)} (<code>{_safe_text(self.session_id)}</code>)", self.styles["MetaVal"]),
-                Paragraph("<b>Audit Date:</b>", self.styles["MetaKey"]),
-                Paragraph(_safe_text(self.created_at), self.styles["MetaVal"]),
-            ],
-            [
-                Paragraph("<b>Operational Domain:</b>", self.styles["MetaKey"]),
-                Paragraph(_safe_text(self.domain), self.styles["MetaVal"]),
-                Paragraph("<b>Evaluation Status:</b>", self.styles["MetaKey"]),
-                Paragraph(
-                    f"<font color='{self._overall_status_color}'><b>{_safe_text(self._overall_status_label)}</b></font>",
-                    self.styles["MetaVal"],
-                ),
-            ],
-            [
-                Paragraph("<b>Reference Data:</b>", self.styles["MetaKey"]),
-                Paragraph(f"{real_fn} ({r_rows_str})", self.styles["MetaVal"]),
-                Paragraph("<b>Synthetic Data:</b>", self.styles["MetaKey"]),
-                Paragraph(f"{synth_fn} ({s_rows_str})", self.styles["MetaVal"]),
-            ],
-            [
-                Paragraph("<b>Statistical Spec:</b>", self.styles["MetaKey"]),
-                Paragraph(spec_str, self.styles["MetaVal"]),
-                Paragraph("<b>Evaluation Seed:</b>", self.styles["MetaKey"]),
-                Paragraph(seed_str, self.styles["MetaVal"]),
-            ],
-        ]
-
-        meta_table = Table(meta_data, colWidths=[95, 175, 95, 139])
-        meta_table.setStyle(
-            TableStyle([
-                ("BACKGROUND", (0, 0), (-1, -1), self.c_bg_subtle),
-                ("BOX", (0, 0), (-1, -1), 0.5, self.c_border),
-                ("INNERGRID", (0, 0), (-1, -1), 0.5, self.c_border),
-                ("TOPPADDING", (0, 0), (-1, -1), 4),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-                ("LEFTPADDING", (0, 0), (-1, -1), 6),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-            ])
-        )
-        elements.append(meta_table)
-        return elements
-
-    # =========================================================================
-    # Section 2: Executive Summary
-    # =========================================================================
-    def _build_executive_summary(self) -> List[Any]:
-        elements: List[Any] = []
-        elements.append(Paragraph("1. Executive Summary", self.styles["SectionHeading"]))
-
-        sentences: List[str] = []
-
-        # Module 1 sentence (GFI-F1: never equate GFI >= 80 with absence of defects or % authenticity)
-        if self._m1["available"] and self._m1["gfi_score_100"] is not None:
-            gfi_s = f"{self._m1['gfi_score_100']:.1f} / 100"
-            if self._m1["gfi_score_100"] >= 80.0 and self._m1["has_critical_defects"]:
-                qual = (
-                    "high mean score, <b>but critical single-column, relationship, missingness, or integrity defects "
-                    "were detected separately</b> (not % authenticity)"
-                )
-            elif self._m1["gfi_score_100"] >= 80.0:
-                qual = "high mean similarity across evaluated columns (aggregate average only; not % authenticity)"
-            elif self._m1["gfi_score_100"] >= 60.0:
-                qual = "moderate aggregate mean similarity (not % authenticity)"
-            else:
-                qual = "low aggregate fidelity indicating substantial macro drift"
-            pw_note = " (partially weighted due to unavailable sub-metrics)" if self._m1["is_partially_weighted"] else ""
-            miss_note = (
-                f" Max missing-value rate shift: <b>{self._m1['max_missing_rate_diff']*100:.1f}%</b> "
-                f"(excluded from GFI composite)."
-                if self._m1["max_missing_rate_diff"] is not None and self._m1["max_missing_rate_diff"] >= 0.05
-                else ""
-            )
-            sentences.append(
-                f"<b>Global Statistical Fidelity (Module 1):</b> Global Fidelity Index (GFI) = <b>{gfi_s}</b>{pw_note}, "
-                f"reflecting {qual}.{miss_note}"
-            )
-        elif self._m1["available"]:
-            sentences.append(
-                "<b>Global Statistical Fidelity (Module 1):</b> Partial distribution metrics are available, "
-                "but the composite GFI score is not available."
-            )
-        else:
-            sentences.append(
-                "<b>Global Statistical Fidelity (Module 1):</b> Not computed for this session."
-            )
-
-        # Module 2 & 3 sentence
-        if self._m23["available"]:
-            parts: List[str] = []
-            if self._m23["total_candidates"] is not None:
-                parts.append(f"<b>{self._m23['total_candidates']:,}</b> candidate subgroups mined")
-            if self._m23["n_missing"] is not None:
-                parts.append(f"<b>{self._m23['n_missing']:,}</b> confirmed missing")
-            if self._m23["n_under"] is not None:
-                parts.append(f"<b>{self._m23['n_under']:,}</b> confirmed underrepresented")
-            if self._m23["n_over"] is not None:
-                parts.append(f"<b>{self._m23['n_over']:,}</b> confirmed overrepresented")
-            if self._m23["n_div"] is not None:
-                parts.append(f"<b>{self._m23['n_div']:,}</b> confirmed divergent")
-            if self._m23["n_equiv"] is not None:
-                parts.append(f"<b>{self._m23['n_equiv']:,}</b> confirmed equivalent")
-            body = ", ".join(parts) if parts else "subgroup evaluation records are present without summary totals"
-            eq_delta = self.config.get("equivalence_delta")
-            margin_note = f" (±{float(eq_delta):.3f} TOST margin)" if _is_number(eq_delta) else ""
-            sentences.append(
-                f"<b>Local Reality Coverage &amp; Authenticity Gaps (Modules 2–3):</b> {body}{margin_note}."
-            )
-        else:
-            sentences.append(
-                "<b>Local Reality Coverage &amp; Authenticity Gaps (Modules 2–3):</b> Not computed for this session."
-            )
-
-        # Module 4 sentence (single source of truth with Section 5!)
-        if self._m4["state"] == "computed":
-            f1_entry = self._m4["metrics"].get("macro_f1", {})
-            gap = f1_entry.get("gap")
-            if gap is not None:
-                sentences.append(
-                    f"<b>Downstream Predictive Utility (Module 4):</b> Observed Macro F1 gap (TSTR − TRTR) is "
-                    f"<b>{gap:+.4f}</b> (TRTR={_fmt_num(f1_entry.get('trtr'))}, TSTR={_fmt_num(f1_entry.get('tstr'))})."
-                )
-            else:
-                sentences.append(
-                    "<b>Downstream Predictive Utility (Module 4):</b> Computed, but Macro F1 gap is not available."
-                )
-        elif self._m4["state"] in ("skipped", "ineligible", "error", "failed"):
-            sentences.append(
-                f"<b>Downstream Predictive Utility (Module 4):</b> {_safe_text(self._m4['state'].capitalize())} — "
-                f"{_safe_text(self._m4['reason'])}"
-            )
-        else:
-            sentences.append("<b>Downstream Predictive Utility (Module 4):</b> Not computed for this session.")
-
-        # Provenance sentence
-        ov = self._prov["overlap_count"]
-        ov_str = f" (exact overlaps: {ov:,})" if ov is not None else ""
-        sentences.append(
-            f"<b>Provenance &amp; Leakage Status:</b> "
-            f"<font color='{self._prov['color']}'><b>{_safe_text(self._prov['status_label'])}</b></font>{ov_str}."
-        )
-
-        # Card color tracks overall status honestly
-        if self._overall_status_color == "#059669":
-            bg_hex, border_color = "#f0fdf4", self.c_success
-        elif self._overall_status_color == "#dc2626":
-            bg_hex, border_color = "#fef2f2", self.c_danger
-        else:
-            bg_hex, border_color = "#fffbeb", self.c_warning
-
-        t = Table([[Paragraph(" ".join(sentences), self.styles["CalloutText"])]], colWidths=[504])
-        t.setStyle(
-            TableStyle([
-                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(bg_hex)),
-                ("BOX", (0, 0), (-1, -1), 1, border_color),
-                ("TOPPADDING", (0, 0), (-1, -1), 8),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-                ("LEFTPADDING", (0, 0), (-1, -1), 10),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-            ])
-        )
-        elements.append(t)
-        return elements
-
-    # =========================================================================
-    # Section 3: Module 1 — Global Statistical Fidelity
-    # =========================================================================
-    def _build_module1_section(self) -> List[Any]:
-        elements: List[Any] = []
-        elements.append(Paragraph("2. Module 1 — Global Statistical Fidelity", self.styles["SectionHeading"]))
-        elements.append(
-            Paragraph(
-                "Evaluates macro distribution similarity across aligned columns. The Global Fidelity Index (GFI) is defined on "
-                "a <b>0–100 scale</b>: <code>GFI = 100 × [1 − 0.4·W_norm − 0.3·TVD − 0.3·CorrErr_F]</code> "
-                "(re-weighted proportionally if a component is unavailable).",
-                self.styles["Body"],
-            )
-        )
-
-        if not self._m1["available"]:
-            elements.append(self._make_notice_box(
-                "<b>Module 1 Status: Not computed.</b> No global statistical fidelity results are cached or present "
-                "for this session. No fallback values are substituted.",
-                bg_hex="#f8fafc",
-                border_color=self.c_border,
-            ))
-            return elements
-
-        gfi = self._m1["gfi_score_100"]
-        tvd = self._m1["tvd_mean"]
-        w_norm = self._m1["w_norm_mean"]
-        corr_f = self._m1["corr_err_f"]
-
-        def _interp_gfi(v: Optional[float]) -> str:
-            if v is None:
-                return "<font color='#64748b'>Not computed</font>"
-            if v >= 80.0 and self._m1["has_critical_defects"]:
-                return (
-                    "<font color='#b45309'>High mean index, but critical defect(s) detected separately "
-                    "(do not treat as overall pass)</font>"
-                )
-            if v >= 80.0:
-                return (
-                    "<font color='#059669'>High mean similarity across evaluated columns "
-                    "(macro average only — not % authenticity)</font>"
-                )
-            if v >= 60.0:
-                return "<font color='#b45309'>Moderate mean similarity (not % authenticity)</font>"
-            return "<font color='#dc2626'>Low aggregate fidelity (substantial macro drift)</font>"
-
-        def _interp_tvd(v: Optional[float]) -> str:
-            if v is None:
-                return "<font color='#64748b'>Not computed</font>"
-            if v <= 0.05:
-                return "<font color='#059669'>Low categorical marginal divergence</font>"
-            if v <= 0.15:
-                return "<font color='#b45309'>Moderate categorical marginal divergence</font>"
-            return "<font color='#dc2626'>Large categorical marginal divergence</font>"
-
-        def _interp_wnorm(v: Optional[float]) -> str:
-            if v is None:
-                return "<font color='#64748b'>Not computed</font>"
-            if v <= 0.10:
-                return "<font color='#059669'>Low normalized numerical shift</font>"
-            if v <= 0.25:
-                return "<font color='#b45309'>Moderate normalized numerical shift</font>"
-            return "<font color='#dc2626'>Large normalized numerical shift</font>"
-
-        def _interp_corr(v: Optional[float]) -> str:
-            if v is None:
-                return "<font color='#64748b'>Not computed</font>"
-            if v <= 0.15:
-                return "<font color='#059669'>Pairwise correlation structure largely preserved</font>"
-            if v <= 0.30:
-                return "<font color='#b45309'>Moderate correlation structure shift</font>"
-            return "<font color='#dc2626'>Large correlation structure shift</font>"
-
-        gfi_str = f"{gfi:.1f} / 100" if gfi is not None else "Not available"
-        tvd_str = _fmt_num(tvd, ".4f", na="Not available")
-        wnorm_str = _fmt_num(w_norm, ".4f", na="Not available")
-        corr_str = _fmt_num(corr_f, ".4f", na="Not available")
-
-        table_data = [
-            [
-                Paragraph("Fidelity Dimension / Metric", self.styles["TableHeader"]),
-                Paragraph("Reference Band", self.styles["TableHeader"]),
-                Paragraph("Observed Value", self.styles["TableHeader"]),
-                Paragraph("Data-Driven Interpretation", self.styles["TableHeader"]),
-            ],
-            [
-                Paragraph("<b>Global Fidelity Index (GFI, 0–100)</b>", self.styles["TableCellBold"]),
-                Paragraph("&ge; 80.0 / 100", self.styles["TableCellNum"]),
-                Paragraph(f"<b>{gfi_str}</b>", self.styles["TableCellNum"]),
-                Paragraph(_interp_gfi(gfi), self.styles["TableCell"]),
-            ],
-            [
-                Paragraph("Total Variation Distance (TVD Mean)", self.styles["TableCell"]),
-                Paragraph("&le; 0.0500", self.styles["TableCellNum"]),
-                Paragraph(tvd_str, self.styles["TableCellNum"]),
-                Paragraph(_interp_tvd(tvd), self.styles["TableCell"]),
-            ],
-            [
-                Paragraph("Normalized Wasserstein-1 Mean (W_norm)", self.styles["TableCell"]),
-                Paragraph("&le; 0.1000", self.styles["TableCellNum"]),
-                Paragraph(wnorm_str, self.styles["TableCellNum"]),
-                Paragraph(_interp_wnorm(w_norm), self.styles["TableCell"]),
-            ],
-            [
-                Paragraph("Correlation Matrix Frobenius Gap (CorrErr_F)", self.styles["TableCell"]),
-                Paragraph("&le; 0.1500", self.styles["TableCellNum"]),
-                Paragraph(corr_str, self.styles["TableCellNum"]),
-                Paragraph(_interp_corr(corr_f), self.styles["TableCell"]),
-            ],
-            [
-                Paragraph("Jensen-Shannon Divergence", self.styles["TableCell"]),
-                Paragraph("—", self.styles["TableCellNum"]),
-                Paragraph("Not computed", self.styles["TableCellNum"]),
-                Paragraph("<font color='#64748b'>Not implemented in upstream Module 1 pipeline</font>", self.styles["TableCell"]),
-            ],
-            [
-                Paragraph("Max Missing-Value Rate Shift", self.styles["TableCell"]),
-                Paragraph("&lt; 5.0% (outside GFI)", self.styles["TableCellNum"]),
-                Paragraph(
-                    f"{self._m1['max_missing_rate_diff']*100:.1f}%"
-                    if self._m1["max_missing_rate_diff"] is not None
-                    else "Not available",
-                    self.styles["TableCellNum"],
-                ),
-                Paragraph(
-                    "<font color='#dc2626'>Material missingness shift (excluded from GFI composite)</font>"
-                    if (self._m1["max_missing_rate_diff"] is not None and self._m1["max_missing_rate_diff"] >= 0.05)
-                    else (
-                        "<font color='#059669'>No material missingness shift (excluded from GFI composite)</font>"
-                        if self._m1["max_missing_rate_diff"] is not None
-                        else "<font color='#64748b'>Not computed (missingness is excluded from GFI composite)</font>"
-                    ),
-                    self.styles["TableCell"],
-                ),
-            ],
-        ]
-
-        t = Table(table_data, colWidths=[168, 72, 82, 182], repeatRows=1)
-        t.setStyle(self._standard_table_style(pad_v=4, pad_h=6))
-        elements.append(t)
-
-        # Explicit GFI interpretation & critical-defect disclosure (GFI-F1)
-        elements.append(Spacer(1, 4))
-        elements.append(Paragraph(
-            "<i>Note: GFI is a sample-size-dependent mean index (not '% authenticity') and excludes missing-value shifts, "
-            "domain integrity violations, and localized subgroup absence. Do not compare GFI across unequal sample sizes.</i>",
-            self.styles["BodyMuted"],
-        ))
-
-        if self._m1["has_critical_defects"]:
-            crit_bits: List[str] = []
-            cd = self._m1["critical_defects"]
-            if cd.get("severe_numerical_shifts"):
-                top_n = cd["severe_numerical_shifts"][0]
-                crit_bits.append(
-                    f"{len(cd['severe_numerical_shifts'])} numeric column(s) with W_norm &ge; 0.50 "
-                    f"(worst: {_safe_text(top_n['column'])}, {top_n['normalized_wasserstein_distance']:.3f})"
-                )
-            elif self._m1["max_w_norm"] is not None and self._m1["max_w_norm"] >= 0.50:
-                crit_bits.append(f"max W_norm = {self._m1['max_w_norm']:.3f} (&ge; 0.50)")
-            if cd.get("severe_categorical_shifts"):
-                top_c = cd["severe_categorical_shifts"][0]
-                crit_bits.append(
-                    f"{len(cd['severe_categorical_shifts'])} categorical column(s) with TVD &ge; 0.20 or dropped levels "
-                    f"(worst: {_safe_text(top_c['column'])}, TVD={top_c['tvd']:.3f})"
-                )
-            elif self._m1["max_tvd"] is not None and self._m1["max_tvd"] >= 0.20:
-                crit_bits.append(f"max TVD = {self._m1['max_tvd']:.3f} (&ge; 0.20)")
-            if cd.get("severe_relationship_shifts"):
-                top_r = cd["severe_relationship_shifts"][0]
-                crit_bits.append(
-                    f"{len(cd['severe_relationship_shifts'])} relationship pair(s) with |&Delta;| &ge; 0.30 "
-                    f"(worst: {_safe_text(top_r['pair'])}, {top_r['absolute_difference']:.3f})"
-                )
-            elif self._m1["max_assoc_diff"] is not None and self._m1["max_assoc_diff"] >= 0.30:
-                crit_bits.append(f"max association shift = {self._m1['max_assoc_diff']:.3f} (&ge; 0.30)")
-            if self._m1["max_missing_rate_diff"] is not None and self._m1["max_missing_rate_diff"] >= 0.05:
-                crit_bits.append(
-                    f"max missing-value rate shift = {self._m1['max_missing_rate_diff']*100:.1f}% (excluded from GFI)"
-                )
-            if self._m1["integ_viols"] is not None and self._m1["integ_viols"] > 0:
-                aff_s = f" affecting {self._m1['integ_affected']:,} rows" if self._m1["integ_affected"] is not None else ""
-                crit_bits.append(f"{self._m1['integ_viols']:,} synthetic domain integrity rule violation(s){aff_s}")
-            elements.append(Spacer(1, 4))
-            elements.append(self._make_notice_box(
-                "<b>Critical Defect Warning (Independent of Mean GFI):</b> "
-                + "; ".join(crit_bits)
-                + ". Composite GFI averages across all columns and cannot guarantee absence of severe defects.",
-                bg_hex="#fffbeb",
-                border_color=self.c_warning,
-            ))
-
-        # Separate non-critical informational notices for rare-category omissions and reference-data anomalies (S3A-D2, S3A-C2)
-        cd = self._m1["critical_defects"]
-        info_notes: List[str] = []
-        if cd.get("rare_category_omissions"):
-            info_notes.append(
-                f"{len(cd['rare_category_omissions'])} column(s) had rare-category omissions "
-                f"(&lt;1% reference prevalence; tracked separately from major category drops)"
-            )
-        if self._m1.get("real_integ_viols", 0) > 0:
-            info_notes.append(
-                f"{self._m1['real_integ_viols']:,} rule(s) flagged anomalies in the <b>reference (real)</b> dataset "
-                f"(tracked separately from synthetic-data violations)"
-            )
-        if info_notes:
-            elements.append(Spacer(1, 3))
-            elements.append(Paragraph(
-                "<i>Data-quality note: " + "; ".join(info_notes) + ".</i>",
-                self.styles["BodyMuted"],
-            ))
-
-        if self._m1["is_partially_weighted"]:
-            elements.append(Spacer(1, 4))
-            elements.append(Paragraph(
-                "<i>Note: GFI was re-weighted over a subset of components because one or more sub-metrics were unavailable.</i>",
-                self.styles["BodyMuted"],
-            ))
-        return elements
-
-    # =========================================================================
-    # Section 4: Module 2 — Local Reality Coverage
-    # =========================================================================
-    def _build_module2_section(self) -> List[Any]:
-        elements: List[Any] = []
-        elements.append(Paragraph("3. Module 2 — Local Reality Coverage &amp; Subgroup Mining", self.styles["SectionHeading"]))
-        elements.append(
-            Paragraph(
-                "Screens 1D and 2D conditional subspaces for localized absence, underrepresentation, overrepresentation, "
-                "and divergence. Descriptive support counts and relative representation ratio (RR) are shown separately "
-                "from the formal inferential classification produced by Modules 2–3.",
-                self.styles["Body"],
-            )
-        )
-
-        if not self._m23["available"]:
-            elements.append(self._make_notice_box(
-                "<b>Module 2 Status: Not computed.</b> No local reality coverage report or subgroup results are available "
-                "for this session. No example subgroups are substituted.",
-                bg_hex="#f8fafc",
-                border_color=self.c_border,
-            ))
-            return elements
-
-        # Explicit discovery / confirmation status disclosure
-        eval_mode = self._m23.get("evaluation_mode")
-        if eval_mode == "split_discovery_confirmation":
-            d_n = _fmt_int(self._m23.get("discovery_row_count"))
-            c_n = _fmt_int(self._m23.get("confirmation_row_count"))
-            elements.append(Paragraph(
-                f"<font color='#059669'><b>Inference Mode:</b></font> Split discovery/confirmation "
-                f"(discovery n={d_n}, disjoint confirmation n={c_n}).",
-                self.styles["BodyMuted"],
-            ))
-        elif eval_mode == "exploratory_in_sample":
-            elements.append(Paragraph(
-                "<font color='#b45309'><b>Inference Mode: Exploratory / In-Sample Only</b></font> — "
-                "insufficient real rows for a disjoint discovery/confirmation split; p-values are post-selection descriptive indicators.",
-                self.styles["BodyMuted"],
-            ))
-
-        # High-level mining counts
-        count_line = (
-            f"<b>Candidates mined:</b> {_fmt_int(self._m23['total_candidates'])} &nbsp;|&nbsp; "
-            f"<b>Evaluated:</b> {_fmt_int(self._m23['evaluated_count'])} &nbsp;|&nbsp; "
-            f"<b>Inferential tier:</b> {_fmt_int(self._m23['inferential_count'])} &nbsp;|&nbsp; "
-            f"<b>Descriptive tier:</b> {_fmt_int(self._m23['descriptive_count'])} &nbsp;|&nbsp; "
-            f"<b>Unsupported tier:</b> {_fmt_int(self._m23['unsupported_count'])}"
-        )
-        elements.append(Paragraph(count_line, self.styles["BodyMuted"]))
-
-        for w in self._m23["warnings"]:
-            elements.append(Paragraph(f"<font color='#b45309'><b>Warning:</b> {_safe_text(w)}</font>", self.styles["BodyMuted"]))
-
-        # Full classification summary counts if available
-        summary_tbl = self._m23["summary_table"]
-        if summary_tbl:
-            sum_rows: List[List[Any]] = [
-                [
-                    Paragraph("Classification Taxonomy", self.styles["TableHeader"]),
-                    Paragraph("Count", self.styles["TableHeader"]),
-                    Paragraph("Classification Taxonomy", self.styles["TableHeader"]),
-                    Paragraph("Count", self.styles["TableHeader"]),
-                ]
-            ]
-            items = [(label, summary_tbl.get(k)) for k, label in _SUMMARY_TABLE_LABELS if _is_number(summary_tbl.get(k))]
-            for i in range(0, len(items), 2):
-                left_label, left_val = items[i]
-                if i + 1 < len(items):
-                    right_label, right_val = items[i + 1]
-                else:
-                    right_label, right_val = ("", None)
-                sum_rows.append([
-                    Paragraph(_safe_text(left_label), self.styles["TableCell"]),
-                    Paragraph(_fmt_int(left_val), self.styles["TableCellNum"]),
-                    Paragraph(_safe_text(right_label), self.styles["TableCell"]),
-                    Paragraph(_fmt_int(right_val) if right_label else "", self.styles["TableCellNum"]),
-                ])
-            if len(sum_rows) > 1:
-                st = Table(sum_rows, colWidths=[192, 60, 192, 60], repeatRows=1)
-                st.setStyle(self._standard_table_style(pad_v=2.5, pad_h=5))
-                elements.append(st)
-                elements.append(Spacer(1, 6))
-
-        subgroups = self._m23["subgroups_sorted"]
-        if not subgroups:
-            elements.append(self._make_notice_box(
-                "No individual subgroup evaluation rows are available for this session.",
-                bg_hex="#f8fafc",
-                border_color=self.c_border,
-            ))
-            return elements
-
-        shown = subgroups[: self.MAX_SUBGROUP_ROWS]
-        omitted = len(subgroups) - len(shown)
-
-        table_data = [
-            [
-                Paragraph("Subgroup Definition", self.styles["TableHeader"]),
-                Paragraph("Support Tier", self.styles["TableHeader"]),
-                Paragraph("Ref n", self.styles["TableHeader"]),
-                Paragraph("Synth n", self.styles["TableHeader"]),
-                Paragraph("RR (Desc.)", self.styles["TableHeader"]),
-                Paragraph("Formal Status", self.styles["TableHeader"]),
-            ]
-        ]
-
-        for sg in shown:
-            if sg["rr"] is not None:
-                rr_str = f"{sg['rr']:.3f}"
-            elif sg["reference_count"] == 0:
-                rr_str = "Undef. (ref=0)"
-            elif sg["synthetic_count"] == 0:
-                rr_str = "Undef. (syn=0)"
-            else:
-                rr_str = "Not avail."
-
-            table_data.append([
-                Paragraph(f"<code>{_safe_text(sg['description'])}</code>", self.styles["TableCellCode"]),
-                Paragraph(_safe_text(sg["tier_display"]), self.styles["TableCell"]),
-                Paragraph(_fmt_int(sg["reference_count"]), self.styles["TableCellNum"]),
-                Paragraph(_fmt_int(sg["synthetic_count"]), self.styles["TableCellNum"]),
-                Paragraph(rr_str, self.styles["TableCellNum"]),
-                Paragraph(
-                    f"<font color='{sg['status_color']}'><b>{_safe_text(sg['status_label'])}</b></font>",
-                    self.styles["TableCell"],
-                ),
-            ])
-
-        t = Table(table_data, colWidths=[168, 66, 44, 46, 68, 112], repeatRows=1)
-        t.setStyle(self._standard_table_style(pad_v=3.5, pad_h=4.5))
-        elements.append(t)
-
-        if omitted > 0:
-            elements.append(Spacer(1, 3))
-            elements.append(Paragraph(
-                f"<i>Showing {len(shown)} of {len(subgroups):,} evaluated subgroups "
-                f"({omitted:,} omitted from this detail table; sorted by inferential confirmation priority, "
-                f"BH-adjusted gap p-value, and |Δ prevalence|). Full counts are shown in the summary table above.</i>",
-                self.styles["BodyMuted"],
-            ))
-        return elements
-
-    # =========================================================================
-    # Section 5: Module 3 — Authenticity Gap Quantification
-    # =========================================================================
-    def _build_module3_section(self) -> List[Any]:
-        elements: List[Any] = []
-        elements.append(Paragraph("4. Module 3 — Authenticity Gap Quantification &amp; TOST", self.styles["SectionHeading"]))
-        eq_delta = self.config.get("equivalence_delta")
-        margin_txt = f"[&minus;{float(eq_delta):.3f}, +{float(eq_delta):.3f}]" if _is_number(eq_delta) else "configured &plusmn;&delta; (margin not recorded)"
-        elements.append(
-            Paragraph(
-                f"Reports prevalence differences (&Delta; = p_synth &minus; p_ref), 95% Newcombe hybrid score confidence "
-                f"intervals for independent proportions, Benjamini-Hochberg False Discovery Rate (FDR) adjusted p-values, "
-                f"and Two One-Sided Tests (TOST) equivalence bounds {margin_txt}.",
-                self.styles["Body"],
-            )
-        )
-
-        subgroups = self._m23["subgroups_sorted"]
-        if not subgroups:
-            elements.append(self._make_notice_box(
-                "<b>Module 3 Status: Not available.</b> No subgroup inferential statistics are available "
-                "for this session. No fallback p-values, CIs, or example findings are substituted.",
-                bg_hex="#f8fafc",
-                border_color=self.c_border,
-            ))
-            return elements
-
-        shown = subgroups[: self.MAX_SUBGROUP_ROWS]
-        omitted = len(subgroups) - len(shown)
-
-        table_data = [
-            [
-                Paragraph("Evaluated Subgroup", self.styles["TableHeader"]),
-                Paragraph("&Delta; Prev.", self.styles["TableHeader"]),
-                Paragraph("95% Newcombe CI", self.styles["TableHeader"]),
-                Paragraph("Gap Adj P (BH)", self.styles["TableHeader"]),
-                Paragraph("TOST Adj P (BH)", self.styles["TableHeader"]),
-                Paragraph("Formal Status", self.styles["TableHeader"]),
-            ]
-        ]
-
-        for sg in shown:
-            diff_str = f"{sg['absolute_difference']:+.4f}" if sg["absolute_difference"] is not None else "Not avail."
-            ci_str = (
-                f"[{sg['ci_95'][0]:.3f}, {sg['ci_95'][1]:.3f}]"
-                if sg["ci_95"] is not None
-                else "Not avail."
-            )
-            gap_p_str = f"{sg['gap_p_adj']:.2e}" if sg["gap_p_adj"] is not None else "N/A (not tested)"
-            tost_p_str = f"{sg['tost_p_adj']:.2e}" if sg["tost_p_adj"] is not None else "N/A (not tested)"
-
-            table_data.append([
-                Paragraph(f"<code>{_safe_text(sg['description'])}</code>", self.styles["TableCellCode"]),
-                Paragraph(diff_str, self.styles["TableCellNum"]),
-                Paragraph(ci_str, self.styles["TableCellNum"]),
-                Paragraph(gap_p_str, self.styles["TableCellNum"]),
-                Paragraph(tost_p_str, self.styles["TableCellNum"]),
-                Paragraph(
-                    f"<font color='{sg['status_color']}'><b>{_safe_text(sg['status_label'])}</b></font>",
-                    self.styles["TableCell"],
-                ),
-            ])
-
-        t = Table(table_data, colWidths=[148, 48, 76, 62, 62, 108], repeatRows=1)
-        t.setStyle(self._standard_table_style(pad_v=3.5, pad_h=4))
-        elements.append(t)
-
-        if omitted > 0:
-            elements.append(Spacer(1, 3))
-            elements.append(Paragraph(
-                f"<i>Showing {len(shown)} of {len(subgroups):,} evaluated subgroups "
-                f"({omitted:,} omitted; prioritized by inferential confirmation status, BH-adjusted gap p-value, "
-                f"and |Δ prevalence|).</i>",
-                self.styles["BodyMuted"],
-            ))
-        return elements
-
-    # =========================================================================
-    # Section 6: Module 4 — Downstream Utility (TSTR)
-    # =========================================================================
-    def _build_module4_section(self) -> List[Any]:
-        elements: List[Any] = []
-        elements.append(Paragraph("5. Module 4 — Downstream Predictive Utility (TSTR)", self.styles["SectionHeading"]))
-        elements.append(
-            Paragraph(
-                "Reports downstream classification utility comparing Train-on-Synthetic, Test-on-Real (TSTR) against "
-                "Train-on-Real, Test-on-Real (TRTR). Metric differences are computed from raw unrounded values before display formatting.",
-                self.styles["Body"],
-            )
-        )
-
-        if self._m4["state"] != "computed":
-            label = self._m4["state"].replace("_", " ").capitalize()
-            elements.append(self._make_notice_box(
-                f"<b>Module 4 Status: {_safe_text(label)}.</b> {_safe_text(self._m4['reason'])} "
-                "No fallback TRTR/TSTR metrics are substituted.",
-                bg_hex="#f8fafc" if self._m4["state"] in ("unavailable", "skipped", "ineligible") else "#fef2f2",
-                border_color=self.c_border if self._m4["state"] in ("unavailable", "skipped", "ineligible") else self.c_danger,
-            ))
-        else:
-            table_data = [
-                [
-                    Paragraph("Evaluation Metric", self.styles["TableHeader"]),
-                    Paragraph("TRTR Baseline", self.styles["TableHeader"]),
-                    Paragraph("TSTR Synthetic", self.styles["TableHeader"]),
-                    Paragraph("Difference (&Delta; TSTR &minus; TRTR)", self.styles["TableHeader"]),
-                ]
-            ]
-            for key in ("balanced_accuracy", "macro_f1", "roc_auc", "pr_auc"):
-                m = self._m4["metrics"][key]
-                gap_str = f"{m['gap']:+.4f}" if m["gap"] is not None else "Not available"
-                table_data.append([
-                    Paragraph(f"<b>{_safe_text(m['label'])}</b>", self.styles["TableCellBold"]),
-                    Paragraph(_fmt_num(m["trtr"]), self.styles["TableCellNum"]),
-                    Paragraph(_fmt_num(m["tstr"]), self.styles["TableCellNum"]),
-                    Paragraph(f"<b>{gap_str}</b>", self.styles["TableCellNum"]),
-                ])
-
-            t = Table(table_data, colWidths=[164, 110, 110, 120], repeatRows=1)
-            t.setStyle(self._standard_table_style(pad_v=4, pad_h=6))
-            elements.append(t)
-
-            # Binary classification metrics & subgroup summary when authoritative Module4Evaluator output is present
-            m4_res = self.utility_results.get("module4_result") if isinstance(self.utility_results.get("module4_result"), dict) else {}
-            m4_real = m4_res.get("overall_real_metrics") if isinstance(m4_res.get("overall_real_metrics"), dict) else {}
-            m4_synth = m4_res.get("overall_synthetic_metrics") if isinstance(m4_res.get("overall_synthetic_metrics"), dict) else {}
-            if any(_is_number(m4_real.get(k)) or _is_number(m4_synth.get(k)) for k in ("precision", "recall", "f1", "accuracy")):
-                elements.append(Spacer(1, 6))
-                elements.append(Paragraph("Module 4 Binary Classification Metrics (Positive Class)", self.styles["SubSectionHeading"]))
-                bin_rows = [[
-                    Paragraph("Metric", self.styles["TableHeader"]),
-                    Paragraph("TRTR Real", self.styles["TableHeader"]),
-                    Paragraph("TSTR Synthetic", self.styles["TableHeader"]),
-                    Paragraph("Gap (Real &minus; Synth)", self.styles["TableHeader"]),
-                ]]
-                for bk, bl in [("precision", "Precision"), ("recall", "Recall"), ("f1", "F1-Score"), ("accuracy", "Accuracy")]:
-                    rv = m4_real.get(bk)
-                    sv = m4_synth.get(bk)
-                    gv = (float(rv) - float(sv)) if (_is_number(rv) and _is_number(sv)) else None
-                    bin_rows.append([
-                        Paragraph(bl, self.styles["TableCell"]),
-                        Paragraph(_fmt_num(rv), self.styles["TableCellNum"]),
-                        Paragraph(_fmt_num(sv), self.styles["TableCellNum"]),
-                        Paragraph(f"{gv:+.4f}" if gv is not None else "Not available", self.styles["TableCellNum"]),
-                    ])
-                bt = Table(bin_rows, colWidths=[164, 110, 110, 120], repeatRows=1)
-                bt.setStyle(self._standard_table_style(pad_v=3, pad_h=6))
-                elements.append(bt)
-
-            m4_sgs = m4_res.get("subgroup_results") if isinstance(m4_res.get("subgroup_results"), list) else []
-            if m4_sgs:
-                def _m4_sg_key(item: Any) -> Tuple[int, float, str]:
-                    d = item if isinstance(item, dict) else {}
-                    ev = 0 if d.get("status") == "evaluated" else 1
-                    df1 = d.get("delta_f1")
-                    mag = -abs(float(df1)) if _is_number(df1) else 0.0
-                    return (ev, mag, str(d.get("subgroup_name") or ""))
-
-                sorted_m4_sgs = sorted(m4_sgs, key=_m4_sg_key)
-                shown_m4 = sorted_m4_sgs[: self.MAX_SUBGROUP_ROWS]
-                omitted_m4 = len(sorted_m4_sgs) - len(shown_m4)
-                elements.append(Spacer(1, 6))
-                elements.append(Paragraph("Module 4 Subgroup Utility Summary (Delta = Real &minus; Synth)", self.styles["SubSectionHeading"]))
-                sg_rows = [[
-                    Paragraph("Subgroup", self.styles["TableHeader"]),
-                    Paragraph("Test n", self.styles["TableHeader"]),
-                    Paragraph("Real F1", self.styles["TableHeader"]),
-                    Paragraph("Synth F1", self.styles["TableHeader"]),
-                    Paragraph("&Delta; (Real&minus;Syn)", self.styles["TableHeader"]),
-                    Paragraph("Evidence Status", self.styles["TableHeader"]),
-                ]]
-                for sg in shown_m4:
-                    d = sg if isinstance(sg, dict) else {}
-                    df1 = d.get("delta_f1")
-                    sg_rows.append([
-                        Paragraph(_safe_text(d.get("subgroup_name") or d.get("gap_id") or "Unnamed"), self.styles["TableCell"]),
-                        Paragraph(_fmt_int(d.get("test_sample_count")), self.styles["TableCellNum"]),
-                        Paragraph(_fmt_num(d.get("real_trained_f1"), na="—"), self.styles["TableCellNum"]),
-                        Paragraph(_fmt_num(d.get("synthetic_trained_f1"), na="—"), self.styles["TableCellNum"]),
-                        Paragraph(f"{float(df1):+.4f}" if _is_number(df1) else "—", self.styles["TableCellNum"]),
-                        Paragraph(_safe_text(d.get("evidence_status") or d.get("status") or "Unavailable"), self.styles["TableCell"]),
-                    ])
-                sgt = Table(sg_rows, colWidths=[150, 44, 54, 54, 62, 140], repeatRows=1)
-                sgt.setStyle(self._standard_table_style(pad_v=3, pad_h=4))
-                elements.append(sgt)
-                if omitted_m4 > 0:
-                    elements.append(Spacer(1, 2))
-                    elements.append(Paragraph(
-                        f"<i>Showing {len(shown_m4)} of {len(sorted_m4_sgs)} Module 4 subgroups "
-                        f"({omitted_m4} omitted; prioritized by evaluated status and |Δ F1|).</i>",
-                        self.styles["BodyMuted"],
-                    ))
-
-            if self._m4["protocol_notes"]:
-                elements.append(Spacer(1, 4))
-                for note in self._m4["protocol_notes"]:
-                    elements.append(Paragraph(f"<i>Protocol note: {_safe_text(note)}</i>", self.styles["BodyMuted"]))
-
-        # Provenance Callout (always honest about unverified / missing / failed states)
-        ov = self._prov["overlap_count"]
-        ov_phrase = f"Exact record overlaps: <b>{ov:,}</b>. " if ov is not None else "Exact record overlap count: <b>Not recorded</b>. "
-        prov_html = (
-            f"<b>Provenance &amp; Leakage Audit:</b> "
-            f"<font color='{self._prov['color']}'><b>{_safe_text(self._prov['status_label'])}</b></font>. "
-            f"{ov_phrase}{_safe_text(self._prov['details'])} "
-            f"<i>{_safe_text(self._prov['limitation'])}</i>"
-        )
-        if self._prov["state"] == "passed":
-            p_bg, p_border = "#f0fdf4", self.c_success
-        elif self._prov["state"] == "failed":
-            p_bg, p_border = "#fef2f2", self.c_danger
-        elif self._prov["state"] == "review_required":
-            p_bg, p_border = "#fffbeb", self.c_warning
-        else:
-            p_bg, p_border = "#f8fafc", self.c_border
-
-        elements.append(Spacer(1, 5))
-        elements.append(self._make_notice_box(prov_html, bg_hex=p_bg, border_color=p_border))
-        return elements
-
-    # =========================================================================
-    # Section 7: Final Interpretation & Deployment Guidance
-    # =========================================================================
-    def _build_interpretation_section(self) -> List[Any]:
-        elements: List[Any] = []
-        elements.append(Paragraph("6. Final Synthesis &amp; Deployment Interpretation", self.styles["SectionHeading"]))
-
-        points: List[str] = []
-        if not self._m1["available"] and not self._m23["available"] and self._m4["state"] != "computed":
-            points.append(
-                "No completed evaluation modules are present in this session. "
-                "<b>No deployment conclusion or fidelity claim can be made.</b>"
-            )
-            bg_hex, border_color = "#fef2f2", self.c_danger
-        else:
-            # Module 1 observation (GFI-F1: never equate GFI >= 80 with absence of severe defects)
-            if self._m1["available"] and self._m1["gfi_score_100"] is not None:
-                gfi = self._m1["gfi_score_100"]
-                if gfi >= 80.0 and self._m1["has_critical_defects"]:
-                    points.append(
-                        f"Aggregate mean GFI is {gfi:.1f} / 100 (not % authenticity), <b>but critical single-column, "
-                        f"relationship, missingness, or domain-integrity defects were detected separately</b>; "
-                        f"do not treat the composite score as an overall pass."
-                    )
-                elif gfi >= 80.0:
-                    points.append(
-                        f"Aggregate mean GFI is {gfi:.1f} / 100 (macro average across evaluated columns; not % authenticity). "
-                        f"Check localized subgroups and downstream utility separately."
-                    )
-                elif gfi >= 60.0:
-                    points.append(f"Aggregate mean GFI is {gfi:.1f} / 100 (moderate macro drift); review marginal shifts before broad use.")
-                else:
-                    points.append(f"Aggregate mean GFI is {gfi:.1f} / 100 (low aggregate fidelity); substantial macro distributional drift is present.")
-            else:
-                points.append("Global fidelity (Module 1) was not computed, so macro distributional preservation is unassessed.")
-
-            # Module 2/3 observation
-            n_miss = self._m23["n_missing"]
-            n_under = self._m23["n_under"]
-            n_div = self._m23["n_div"]
-            n_over = self._m23["n_over"]
-            if self._m23["available"]:
-                confirmed_defects = sum(x for x in (n_miss, n_under, n_div, n_over) if x is not None)
-                if confirmed_defects > 0:
-                    detail_bits = []
-                    if n_miss:
-                        detail_bits.append(f"{n_miss:,} missing")
-                    if n_under:
-                        detail_bits.append(f"{n_under:,} underrepresented")
-                    if n_over:
-                        detail_bits.append(f"{n_over:,} overrepresented")
-                    if n_div:
-                        detail_bits.append(f"{n_div:,} divergent")
-                    points.append(
-                        f"Local subgroup screening detected statistically confirmed representation defects "
-                        f"({', '.join(detail_bits)}). Avoid relying on this dataset as the sole training source for "
-                        f"affected subpopulations without targeted remediation and validation."
-                    )
-                elif any(x is not None for x in (n_miss, n_under, n_div, n_over)):
-                    indet_note = (
-                        f" Note: {self._m23['n_indeterminate']:,} subgroup(s) remain indeterminate due to limited evidence."
-                        if self._m23["n_indeterminate"]
-                        else ""
-                    )
-                    points.append(
-                        f"No statistically confirmed missing, underrepresented, overrepresented, or divergent subgroups "
-                        f"were identified among evaluated candidates.{indet_note}"
-                    )
-                else:
-                    points.append("Subgroup evaluation rows are present, but taxonomy summary counts were not recorded.")
-            else:
-                points.append("Local reality coverage (Modules 2–3) was not computed, so localized subgroup defects are unassessed.")
-
-            # Module 4 / Provenance caveat
-            if self._m4["state"] == "computed":
-                f1_gap = self._m4["metrics"].get("macro_f1", {}).get("gap")
-                if f1_gap is not None and f1_gap < -0.05:
-                    points.append(f"Downstream Macro F1 shows a notable negative gap ({f1_gap:+.4f}, TSTR − TRTR); investigate utility loss and sample-size differences.")
-                elif f1_gap is not None:
-                    points.append(f"Downstream Macro F1 gap is {f1_gap:+.4f} (TSTR − TRTR).")
-            else:
-                points.append(f"Downstream predictive utility (Module 4) is {self._m4['state']}.")
-
-            if self._prov["state"] == "failed":
-                points.append("<b>Leakage / overlap risk was flagged</b> by provenance checking; treat downstream utility results as potentially contaminated.")
-            elif self._prov["state"] != "passed":
-                points.append("Generator-to-test provenance is unverified; downstream utility results must be interpreted cautiously.")
-
-            has_red = (
-                self._prov["state"] == "failed"
-                or (self._m1["gfi_score_100"] is not None and self._m1["gfi_score_100"] < 60.0)
-                or self._m4["state"] in ("error", "failed")
-            )
-            has_amber = (
-                not self._m1["available"]
-                or self._m1["has_critical_defects"]
-                or not self._m23["available"]
-                or self._m4["state"] != "computed"
-                or self._prov["state"] != "passed"
-                or bool(n_miss)
-                or bool(n_under)
-                or bool(n_div)
-                or bool(n_over)
-            )
-            if has_red:
-                bg_hex, border_color = "#fef2f2", self.c_danger
-            elif has_amber:
-                bg_hex, border_color = "#fffbeb", self.c_warning
-            else:
-                bg_hex, border_color = "#f0fdf4", self.c_success
-
-        advisory_html = "<b>Deployment Advisory:</b> " + " ".join(points)
-        elements.append(self._make_notice_box(advisory_html, bg_hex=bg_hex, border_color=border_color))
-        return elements
-
-    # =========================================================================
-    # Section 8: Methodology, Boundaries & Limitations
-    # =========================================================================
-    def _build_methodology_section(self) -> List[Any]:
-        elements: List[Any] = []
-        elements.append(Paragraph("7. Methodology Reference &amp; Analytical Boundaries", self.styles["SectionHeading"]))
-        elements.append(
-            Paragraph(
-                "Statistical definitions follow <code>docs/methodology.md</code> and "
-                "<code>docs/metric_definitions.md</code>:",
-                self.styles["Body"],
-            )
-        )
-
-        eq_delta = self.config.get("equivalence_delta")
-        delta_desc = f"&delta; = {float(eq_delta):.3f}" if _is_number(eq_delta) else "configured &delta; (not recorded in this session)"
-
-        bullets = [
-            f"<b>Two One-Sided Tests (TOST):</b> Symmetrical equivalence bounds [&minus;&delta;, +&delta;] with {delta_desc}.",
-            "<b>Uncertainty Estimation:</b> 95% Newcombe hybrid score confidence intervals for <b>independent</b> proportions (Wilson score bounds combined across reference and synthetic samples).",
-            "<b>Multiple Testing Correction:</b> Benjamini-Hochberg procedure controlling the expected <b>False Discovery Rate (FDR)</b> at q = 0.05 (distinct from family-wise error rate control).",
-            "<b>Global Fidelity Index (GFI):</b> Defined on [0, 100] as a weighted composite of std-normalized Wasserstein-1 distance (W_norm), mean categorical TVD, and correlation matrix Frobenius gap (CorrErr_F). High GFI does not rule out localized subgroup omissions.",
-            "<b>Relative Representation Ratio (RR):</b> Descriptive multiplicative ratio (p_synth / p_ref); undefined when either reference or synthetic count is zero. Never substituted for formal hypothesis testing.",
-            "<b>Limitations:</b> Zero exact record overlap does not prove formal differential privacy or rule out non-exact generator leakage; absence of statistical rejection (indeterminate evidence) does not confirm equivalence.",
-        ]
-
-        list_items = [ListItem(Paragraph(b, self.styles["BodyMuted"])) for b in bullets]
-        elements.append(ListFlowable(list_items, bulletType="bullet", start="square", leftIndent=14, spaceAfter=4))
-        return elements
-
-    # =========================================================================
-    # Helpers
-    # =========================================================================
-    def _make_notice_box(self, html: str, bg_hex: str, border_color: Any) -> Table:
-        t = Table([[Paragraph(html, self.styles["CalloutText"])]], colWidths=[504])
-        t.setStyle(
-            TableStyle([
-                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(bg_hex)),
-                ("BOX", (0, 0), (-1, -1), 0.8, border_color),
-                ("TOPPADDING", (0, 0), (-1, -1), 6),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-                ("LEFTPADDING", (0, 0), (-1, -1), 9),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 9),
-            ])
-        )
-        return t
-
-    def _standard_table_style(self, pad_v: float = 4, pad_h: float = 5) -> TableStyle:
-        return TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), self.c_primary),
-            ("BOX", (0, 0), (-1, -1), 0.5, self.c_border),
-            ("INNERGRID", (0, 0), (-1, -1), 0.5, self.c_border),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, self.c_bg_subtle]),
-            ("TOPPADDING", (0, 0), (-1, -1), pad_v),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), pad_v),
-            ("LEFTPADDING", (0, 0), (-1, -1), pad_h),
-            ("RIGHTPADDING", (0, 0), (-1, -1), pad_h),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("NOSPLIT", (0, 0), (-1, 1)),
-        ])
-
+    if _is_number(m4.get("train_r")) and _is_number(m4.get("train_s")) and m4["train_r"] != m4["train_s"]:
+        interp += f" Note: training sizes differed ({m4['train_r']:,} real vs {m4['train_s']:,} synthetic records)."
+    return short, interp
+
+
+def _compose_executive_summary(m1: Dict[str, Any], m2: Dict[str, Any], m3: Dict[str, Any], m4: Dict[str, Any]) -> str:
+    """Strictly 3–5 sentences, <= 100 words, grounded entirely in session findings."""
+    parts: List[str] = []
+    if m1["available"] and _is_number(m1.get("score")):
+        s = m1["score"]
+        band = "strong" if s >= 85 else ("moderate" if s >= 65 else "limited")
+        parts.append(f"Overall statistical similarity scored {s:.1f} out of 100, indicating {band} aggregate resemblance to the reference dataset.")
+    else:
+        parts.append("Overall statistical similarity was not evaluated for this session.")
+
+    if m2["available"] and m2["confirmed_issues"] > 0:
+        parts.append(f"Representation screening confirmed {m2['confirmed_issues']:,} subgroup discrepancy(ies), including {m2['confirmed_missing']} missing and {m2['confirmed_under']} underrepresented group(s).")
+    elif m2["available"]:
+        parts.append("No confirmed subgroup representation discrepancies were flagged within the evaluated scope.")
+
+    if m3["available"] and m3["total"] > 0:
+        parts.append(f"Authenticity gap analysis identified {m3['total']} finding(s) ({m3['confirmed']} confirmed, {m3['review'] + m3['exploratory']} requiring review or exploratory).")
+
+    if m4["status"] == "Evaluated":
+        m4_short, _ = _compose_m4_summary(m4)
+        parts.append(f"Predictive utility was evaluated on '{m4['target']}': {m4_short.lower()}.")
+    else:
+        parts.append(f"Predictive utility status: {m4['status'].lower()}.")
+
+    return _word_cap(" ".join(parts), 98)
+
+
+# ---------------------------------------------------------------------------
+# Main Public Entry Point
+# ---------------------------------------------------------------------------
 
 def generate_audit_pdf(session_data: Dict[str, Any]) -> io.BytesIO:
-    """Public entry point to generate an evidence-based PDF audit report."""
-    generator = AuthentiCheckPdfGenerator(session_data)
-    return generator.build_pdf()
+    """Generate the redesigned 6-page (+ optional concise appendix) Avishkar PDF report."""
+    session = session_data if isinstance(session_data, dict) else {}
+    session_id = str(session.get("id") or "audit")
+    session_name = str(session.get("name") or f"Audit {session_id}")
+    domain = str(session.get("domain") or "Not specified")
+    report_date = _fmt_date(session.get("created_at"))
+    cfg = session.get("config") or {}
+
+    ds = _extract_datasets(session)
+    m1 = _extract_m1(session)
+    m2 = _extract_m2(session)
+    m3 = _extract_m3(session)
+    m4 = _extract_m4(session)
+    m4_short, m4_interp = _compose_m4_summary(m4)
+
+    st = _build_styles()
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=letter,
+        leftMargin=MARGIN_X,
+        rightMargin=MARGIN_X,
+        topMargin=MARGIN_TOP,
+        bottomMargin=MARGIN_BOT,
+        title=f"Avishkar Audit Report — {session_name}",
+        author="Avishkar",
+    )
+    story: List[Any] = []
+
+    # =====================================================================
+    # PAGE 1 — COVER HEADER & EXECUTIVE SUMMARY
+    # =====================================================================
+    banner = Table([
+        [Paragraph("<b>AVISHKAR</b>", st["brand"]), Paragraph("Synthetic Data Authenticity Assessment", st["brand_sub"])]
+    ], colWidths=[120, CONTENT_W - 120])
+    banner.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), FOREST),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ALIGN", (1, 0), (1, 0), "RIGHT"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 14),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 14),
+        ("TOPPADDING", (0, 0), (-1, -1), 10),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
+    ]))
+    story.append(banner)
+    story.append(Spacer(1, 14))
+
+    story.append(Paragraph("Synthetic Dataset Audit Report", st["cover_title"]))
+    story.append(Paragraph(
+        "An evidence-based assessment of how closely synthetic data preserves the characteristics, "
+        "patterns, and analytical utility of real-world data.",
+        st["cover_sub"],
+    ))
+
+    # Compact metadata bar
+    meta_rows = [[
+        Paragraph("<b>REPORT DATE</b><br/>" + _esc(report_date), st["meta_val"]),
+        Paragraph("<b>AUDIT SESSION</b><br/>" + _esc(_clip(session_name, 38)), st["meta_val"]),
+        Paragraph("<b>DOMAIN</b><br/>" + _esc(domain), st["meta_val"]),
+        Paragraph("<b>AUDIT REFERENCE</b><br/>" + _esc(session_id), st["meta_val"]),
+    ]]
+    meta_tbl = Table(meta_rows, colWidths=[CONTENT_W * 0.23, CONTENT_W * 0.34, CONTENT_W * 0.17, CONTENT_W * 0.26])
+    meta_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), IVORY),
+        ("BOX", (0, 0), (-1, -1), 0.5, RULE),
+        ("INNERGRID", (0, 0), (-1, -1), 0.4, RULE_LIGHT),
+        ("LEFTPADDING", (0, 0), (-1, -1), 9),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 9),
+        ("TOPPADDING", (0, 0), (-1, -1), 7),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+    ]))
+    story.append(meta_tbl)
+    story.append(Spacer(1, 12))
+
+    # Dataset Overview
+    story.append(Paragraph("Dataset Overview", st["h2"]))
+    ds_rows = [
+        [Paragraph("", st["th"]), Paragraph("Real-world Reference", st["th"]), Paragraph("Synthetic Dataset", st["th"])],
+        [Paragraph("Dataset name", st["td_b"]), Paragraph(_esc(_clip(ds["real_name"], 46)), st["td"]), Paragraph(_esc(_clip(ds["synth_name"], 46)), st["td"])],
+        [Paragraph("Number of records", st["td_b"]), Paragraph(_fmt_int(ds["real_rows"]), st["td"]), Paragraph(_fmt_int(ds["synth_rows"]), st["td"])],
+        [Paragraph("Number of features", st["td_b"]), Paragraph(_fmt_int(ds["real_cols"]), st["td"]), Paragraph(_fmt_int(ds["synth_cols"]), st["td"])],
+    ]
+    if _is_number(ds["matched_cols"]):
+        ds_rows.append([
+            Paragraph("Comparable features", st["td_b"]),
+            Paragraph(f"{int(ds['matched_cols']):,} aligned columns evaluated jointly", st["td"]),
+            Paragraph(f"{int(ds['matched_cols']):,} aligned columns evaluated jointly", st["td"]),
+        ])
+    story.append(_styled_table(ds_rows, [CONTENT_W * 0.28, CONTENT_W * 0.36, CONTENT_W * 0.36], repeat_header=False))
+    story.append(Spacer(1, 12))
+
+    # Executive Assessment
+    story.append(Paragraph("Overall Audit Assessment", st["h2"]))
+    exec_text = _compose_executive_summary(m1, m2, m3, m4)
+    has_severe = (m2["available"] and m2["confirmed_missing"] > 0) or (m3["available"] and m3["cat_counts"].get("Data rule violations", 0) > 0)
+    story.append(_callout_box(_esc(exec_text), st, accent=RED if has_severe else FOREST, bg=IVORY))
+    story.append(Spacer(1, 12))
+
+    # Audit Results at a Glance (exact 5 rows)
+    story.append(Paragraph("Audit Results at a Glance", st["h2"]))
+    m1_res = (f"{m1['score']:.1f} / 100 similarity index" if _is_number(m1.get("score")) else "Computed (index unavailable)") if m1["available"] else "Not Evaluated"
+    m2_res = (f"{m2['confirmed_issues']:,} confirmed discrepancy(ies)" if m2["confirmed_issues"] > 0 else "No confirmed discrepancies") if m2["available"] else "Not Evaluated"
+    m3_res = (f"{m3['total']} finding(s) ({m3['confirmed']} confirmed)" if m3["total"] > 0 else "No discrepancies flagged") if m3["available"] else "Not Evaluated"
+    if not m1["available"] and not m2["available"] and not m3["available"] and m4["status"] != "Evaluated":
+        overall_res = "Incomplete — no module results recorded"
+        overall_ind = "Run the audit before drawing conclusions about this synthetic dataset."
+    elif has_severe or (m3["available"] and m3["confirmed"] >= 5):
+        overall_res = "Material discrepancies identified"
+        overall_ind = "Confirmed gaps remain; review affected features and groups before relying on the synthetic data."
+    elif (m2["available"] and m2["confirmed_issues"] > 0) or (m3["available"] and m3["confirmed"] > 0):
+        overall_res = "Moderate discrepancies identified"
+        overall_ind = "Selected patterns differ measurably from the reference dataset and warrant targeted review."
+    else:
+        overall_res = "No major confirmed discrepancies"
+        overall_ind = "Within the evaluated scope, no severe confirmed defects were flagged; this does not certify full authenticity."
+
+    glance_rows = [
+        [Paragraph("Assessment Area", st["th"]), Paragraph("Result", st["th"]), Paragraph("What It Indicates", st["th"])],
+        [Paragraph("Statistical Similarity", st["td_b"]), Paragraph(_esc(m1_res), st["td"]), Paragraph("How closely overall column distributions and correlations match the reference.", st["td_muted"])],
+        [Paragraph("Missing Patterns / Representation", st["td_b"]), Paragraph(_esc(m2_res), st["td"]), Paragraph("Whether important subgroups or combinations are absent or underrepresented.", st["td_muted"])],
+        [Paragraph("Predictive Performance", st["td_b"]), Paragraph(_esc(m4_short), st["td"]), Paragraph("Whether models trained on synthetic data retain predictive utility on real records.", st["td_muted"])],
+        [Paragraph("Authenticity Gaps", st["td_b"]), Paragraph(_esc(m3_res), st["td"]), Paragraph("Whether meaningful discrepancies remain across groups, features, relationships, or rules.", st["td_muted"])],
+        [Paragraph("Overall Assessment", st["td_b"]), Paragraph(_esc(overall_res), st["td_b"]), Paragraph(_esc(overall_ind), st["td"])],
+    ]
+    story.append(_styled_table(glance_rows, [CONTENT_W * 0.29, CONTENT_W * 0.28, CONTENT_W * 0.43], repeat_header=False))
+    story.append(Spacer(1, 8))
+    story.append(Paragraph(
+        "<i>Note:</i> This report presents actual saved outputs only. Unavailable or unrun modules are never treated as zero findings or successful outcomes, and no composite authenticity percentage is invented.",
+        st["body_sm"],
+    ))
+
+    # =====================================================================
+    # PAGE 2 — 1. STATISTICAL SIMILARITY
+    # =====================================================================
+    story.append(PageBreak())
+    story.append(Paragraph("1. Statistical Similarity", st["sec_title"]))
+    story.append(Paragraph("Assessment of how closely the synthetic dataset reproduces the statistical characteristics of the real-world reference.", st["sec_intro"]))
+
+    if not m1["available"]:
+        story.append(_callout_box(
+            "<b>Not Evaluated.</b> Overall statistical similarity metrics were not generated or saved for this audit session. "
+            "No placeholder or benchmark similarity values have been substituted.",
+            st, accent=MUTED, bg=NEUTRAL_BG,
+        ))
+    else:
+        score = m1.get("score")
+        if _is_number(score):
+            band = "strong" if score >= 85 else ("moderate" if score >= 65 else "limited")
+            note = " (partially weighted because some metric families were unavailable)" if m1.get("is_partial") else ""
+            main_txt = (
+                f"<b>Overall Similarity Index: {score:.1f} / 100</b>{note}. "
+                f"This indicates <b>{band} aggregate statistical resemblance</b> to the reference dataset. "
+                f"It is a mean similarity index across aligned columns — <i>not</i> a percentage of authenticity, "
+                f"and it does not capture localized subgroup absence or domain rule violations."
+            )
+            story.append(_callout_box(main_txt, st, accent=FOREST if score >= 65 else RED, bg=IVORY))
+        else:
+            story.append(_callout_box("<b>Feature-level similarity metrics are available</b>; no composite index score was computed for this session.", st, accent=FOREST, bg=IVORY))
+        story.append(Spacer(1, 10))
+
+        # Key component snapshot (3 simple metrics)
+        comp_rows = [[
+            Paragraph("<b>Mean Distribution Shift (Numeric)</b><br/>" + (_fmt_num(m1.get("w_norm_mean"), ".4f") if _is_number(m1.get("w_norm_mean")) else "Not available"), st["meta_val"]),
+            Paragraph("<b>Mean Category Shift (TVD)</b><br/>" + (_fmt_num(m1.get("tvd_mean"), ".4f") if _is_number(m1.get("tvd_mean")) else "Not available"), st["meta_val"]),
+            Paragraph("<b>Relationship Drift</b><br/>" + (_fmt_num(m1.get("corr_err_f"), ".4f") if _is_number(m1.get("corr_err_f")) else "Not available"), st["meta_val"]),
+        ]]
+        comp_tbl = Table(comp_rows, colWidths=[CONTENT_W / 3] * 3)
+        comp_tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), SAGE_LIGHT),
+            ("BOX", (0, 0), (-1, -1), 0.5, RULE),
+            ("INNERGRID", (0, 0), (-1, -1), 0.4, RULE),
+            ("LEFTPADDING", (0, 0), (-1, -1), 10),
+            ("TOPPADDING", (0, 0), (-1, -1), 7),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+        ]))
+        story.append(comp_tbl)
+        story.append(Spacer(1, 12))
+
+        feats = m1.get("features") or []
+        chart = _make_feature_shift_chart(feats)
+        if chart:
+            story.append(KeepTogether([chart, Spacer(1, 10)]))
+
+        if feats:
+            story.append(Paragraph("Highlighted Feature Differences", st["h2"]))
+            shown = feats[:6]
+            f_rows = [[
+                Paragraph("Feature", st["th"]),
+                Paragraph("Type", st["th"]),
+                Paragraph("Reference", st["th"]),
+                Paragraph("Synthetic", st["th"]),
+                Paragraph("Difference", st["th_r"]),
+                Paragraph("What It Means", st["th"]),
+            ]]
+            for f in shown:
+                f_rows.append([
+                    Paragraph(_esc(_clip(f["name"], 24)), st["td_b"]),
+                    Paragraph(_esc(f["kind"]), st["td_muted"]),
+                    Paragraph(_esc(f["real_val"]), st["td"]),
+                    Paragraph(_esc(f["synth_val"]), st["td"]),
+                    Paragraph(_esc(f["diff_label"]), st["td_r"]),
+                    Paragraph(_esc(f["interp"]), st["td_muted"]),
+                ])
+            story.append(_styled_table(f_rows, [CONTENT_W * 0.16, CONTENT_W * 0.11, CONTENT_W * 0.14, CONTENT_W * 0.15, CONTENT_W * 0.13, CONTENT_W * 0.31]))
+            if len(feats) > len(shown):
+                story.append(Spacer(1, 5))
+                story.append(Paragraph(f"Showing the {len(shown)} largest shifts out of {len(feats)} evaluated features. Smaller differences were omitted for readability.", st["body_sm"]))
+
+    # =====================================================================
+    # PAGE 3 — 2. REPRESENTATION AND MISSING PATTERNS
+    # =====================================================================
+    story.append(PageBreak())
+    story.append(Paragraph("2. Representation and Missing Patterns", st["sec_title"]))
+    story.append(Paragraph("Whether the synthetic dataset adequately represents important populations, subgroups, and patterns present in the real dataset.", st["sec_intro"]))
+
+    if not m2["available"]:
+        story.append(_callout_box("<b>Not Evaluated.</b> Subgroup representation and missing-pattern analysis results were not recorded for this session.", st, accent=MUTED, bg=NEUTRAL_BG))
+    else:
+        if m2["confirmed_issues"] > 0:
+            m2_msg = (
+                f"<b>{m2['confirmed_issues']:,} confirmed representation discrepancy(ies)</b> were detected among "
+                f"{_fmt_int(m2['evaluated'])} evaluated subgroups: {m2['confirmed_missing']:,} absent, "
+                f"{m2['confirmed_under']:,} underrepresented, {m2['confirmed_over']:,} overrepresented, "
+                f"and {m2['confirmed_div']:,} divergent. Additionally, {m2['confirmed_eq']:,} subgroup(s) met equivalence criteria."
+            )
+            m2_acc = RED if m2["confirmed_missing"] > 0 else AMBER
+        else:
+            m2_msg = (
+                f"<b>No confirmed representation discrepancies were detected</b> across {_fmt_int(m2['evaluated'])} evaluated subgroups. "
+                f"{m2['confirmed_eq']:,} subgroup(s) met equivalence criteria within the tested scope."
+            )
+            m2_acc = GREEN_OK
+        story.append(_callout_box(m2_msg, st, accent=m2_acc, bg=IVORY))
+        story.append(Spacer(1, 10))
+
+        # Key Findings Table (prioritized, capped at 12 rows on page 3)
+        sgs = m2["subgroups"]
+        if sgs:
+            story.append(Paragraph("Key Subgroup Findings", st["h2"]))
+            max_m2 = 10
+            shown_sgs = sgs[:max_m2]
+            sg_rows = [[
+                Paragraph("Group or Pattern", st["th"]),
+                Paragraph("Real Dataset", st["th_r"]),
+                Paragraph("Synthetic Dataset", st["th_r"]),
+                Paragraph("Difference", st["th_r"]),
+                Paragraph("Evidence", st["th"]),
+            ]]
+            for sg in shown_sgs:
+                sub = sg.get("subgroup") if isinstance(sg.get("subgroup"), dict) else {}
+                desc = _humanize_expr(sub.get("description") or sg.get("description") or sub.get("subgroup_id") or "Subgroup")
+                raw_st = str(sg.get("status") or "")
+                lbl, col, _ = _M2_STATUS_MAP.get(raw_st, ("Observed", MUTED, 9))
+                dir_w = _m2_direction_word(raw_st)
+                ev_style = ParagraphStyle("ev_tmp", parent=st["td_b"], textColor=col)
+                r_prev = _fmt_pct(sg.get("reference_prevalence"))
+                s_prev = _fmt_pct(sg.get("synthetic_prevalence"))
+                diff = sg.get("absolute_difference")
+                diff_txt = _fmt_signed(diff * 100, 1, " pp") if _is_number(diff) else "—"
+                sg_rows.append([
+                    Paragraph(_esc(_clip(desc, 64)) + f"<br/><font size='6.7' color='#64746c'>{_esc(dir_w)}</font>", st["td"]),
+                    Paragraph(_esc(r_prev), st["td_r"]),
+                    Paragraph(_esc(s_prev), st["td_r"]),
+                    Paragraph(_esc(diff_txt), st["td_r"]),
+                    Paragraph(_esc(lbl), ev_style),
+                ])
+            story.append(_styled_table(sg_rows, [CONTENT_W * 0.42, CONTENT_W * 0.13, CONTENT_W * 0.14, CONTENT_W * 0.12, CONTENT_W * 0.19]))
+            if len(sgs) > max_m2:
+                story.append(Spacer(1, 5))
+                story.append(Paragraph(
+                    f"Showing the {max_m2} highest-priority subgroups out of {len(sgs):,} evaluated ({len(sgs) - max_m2:,} additional subgroup(s) omitted from this summary table).",
+                    st["body_sm"],
+                ))
+
+            # Impact explanation (concise bullets for top 3 confirmed issues)
+            top_confirmed = [x for x in sgs if str(x.get("status") or "").startswith("statistically_supported_") and "equivalence" not in str(x.get("status") or "")][:3]
+            if top_confirmed:
+                story.append(Paragraph("What These Differences Mean", st["h2"]))
+                bullets = []
+                for sg in top_confirmed:
+                    sub = sg.get("subgroup") if isinstance(sg.get("subgroup"), dict) else {}
+                    desc = _humanize_expr(sub.get("description") or "This group")
+                    raw_st = str(sg.get("status") or "")
+                    if "missing" in raw_st:
+                        msg = f"<b>{_esc(_clip(desc, 55))}</b> does not appear in the synthetic dataset; analyses relying on this population will lack synthetic examples."
+                    elif "underrepresented" in raw_st:
+                        msg = f"<b>{_esc(_clip(desc, 55))}</b> appears less often than in the reference data, which can reduce analytical fidelity for this segment."
+                    elif "overrepresented" in raw_st or "novel" in raw_st:
+                        msg = f"<b>{_esc(_clip(desc, 55))}</b> appears more frequently than in the reference data, shifting the sample composition."
+                    else:
+                        msg = f"<b>{_esc(_clip(desc, 55))}</b> shows a measurable prevalence difference relative to the reference dataset."
+                    bullets.append(ListItem(Paragraph(msg, st["bullet"]), leftIndent=12))
+                story.append(ListFlowable(bullets, bulletType="bullet", start="•", leftIndent=12))
+
+        story.append(Spacer(1, 10))
+        story.append(_callout_box(
+            "<b>Evidence Classification Guide:</b> "
+            "<b>Confirmed Finding</b> = met multiplicity-controlled statistical criteria against sampling variation. "
+            "<b>Needs Review</b> = potential discrepancy with limited precision or incomplete confirmation. "
+            "<b>Exploratory Finding</b> = descriptive pattern that did not meet confirmatory criteria and should not be treated as an established defect.",
+            st, accent=SAGE, bg=SAGE_LIGHT,
+        ))
+
+    # =====================================================================
+    # PAGE 4 — 3. PREDICTIVE UTILITY
+    # =====================================================================
+    story.append(PageBreak())
+    story.append(Paragraph("3. Predictive Utility", st["sec_title"]))
+    story.append(Paragraph(
+        "Predictive utility compares a model trained on real data with a model trained on synthetic data, "
+        "using the same held-out real records for evaluation.",
+        st["sec_intro"],
+    ))
+
+    st_color = GREEN_OK if m4["status"] == "Evaluated" else (RED if m4["status"] == "Evaluation Failed" else MUTED)
+    st_bg = GREEN_OK_BG if m4["status"] == "Evaluated" else (RED_BG if m4["status"] == "Evaluation Failed" else NEUTRAL_BG)
+    badge_tbl = Table([[
+        Paragraph(f"<b>Evaluation Status:</b> {_esc(m4['status'])}", ParagraphStyle("m4st", fontName="Helvetica-Bold", fontSize=8.6, textColor=st_color)),
+        Paragraph(_esc(f"Target: {m4['target']}  ·  {m4['task_label']}" if m4["status"] == "Evaluated" else ""), ParagraphStyle("m4tg", fontName="Helvetica", fontSize=8.0, textColor=INK, alignment=2)),
+    ]], colWidths=[CONTENT_W * 0.48, CONTENT_W * 0.52])
+    badge_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), st_bg),
+        ("BOX", (0, 0), (-1, -1), 0.5, RULE),
+        ("LEFTPADDING", (0, 0), (-1, -1), 10),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+        ("TOPPADDING", (0, 0), (-1, -1), 7),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+    ]))
+    story.append(badge_tbl)
+    story.append(Spacer(1, 10))
+
+    if m4["status"] != "Evaluated":
+        story.append(_callout_box(_esc(m4.get("reason") or "Predictive utility was not evaluated for this session."), st, accent=st_color, bg=IVORY))
+    else:
+        m_rows = [[
+            Paragraph("Metric", st["th"]),
+            Paragraph("Real-Trained Model (TRTR)", st["th_r"]),
+            Paragraph("Synthetic-Trained Model (TSTR)", st["th_r"]),
+            Paragraph("Difference (TSTR − TRTR)", st["th_r"]),
+        ]]
+        for m in m4["metrics"]:
+            dir_note = " (lower better)" if m["lower_better"] else ""
+            m_rows.append([
+                Paragraph(_esc(m["name"] + dir_note), st["td_b"]),
+                Paragraph(_fmt_num(m["real"], ".4f"), st["td_r"]),
+                Paragraph(_fmt_num(m["synth"], ".4f"), st["td_r"]),
+                Paragraph(_fmt_signed(m["delta"], 4), st["td_r"]),
+            ])
+        story.append(_styled_table(m_rows, [CONTENT_W * 0.34, CONTENT_W * 0.22, CONTENT_W * 0.23, CONTENT_W * 0.21], repeat_header=False))
+        story.append(Spacer(1, 12))
+
+        uc = _make_utility_bar_chart(m4["metrics"], f"Model Performance on Held-Out Real Data (Target: {m4['target']})")
+        if uc:
+            story.append(KeepTogether([uc, Spacer(1, 8)]))
+
+        story.append(Paragraph("Interpretation", st["h2"]))
+        story.append(_callout_box(_esc(m4_interp), st, accent=FOREST, bg=IVORY))
+        story.append(Spacer(1, 10))
+
+        story.append(Paragraph("Subgroup Predictive Performance", st["h2"]))
+        m4_sgs = m4["subgroups"]
+        if not m4_sgs:
+            story.append(Paragraph("Subgroup predictive performance was not evaluated for this audit session.", st["body_sm"]))
+        else:
+            # Show up to 8 most meaningful (decline / concern / largest |delta| with n>=20 first)
+            m4_sorted = sorted(
+                m4_sgs,
+                key=lambda x: (
+                    0 if "decline" in str(x.get("evidence_status") or "").lower() and "no " not in str(x.get("evidence_status") or "").lower() else (
+                        1 if "concern" in str(x.get("evidence_status") or "").lower() else (
+                            3 if "insufficient" in str(x.get("evidence_status") or "").lower() else 2
+                        )
+                    ),
+                    -abs(float(x["delta_f1"])) if _is_number(x.get("delta_f1")) else 0.0,
+                ),
+            )
+            sg4_rows = [[
+                Paragraph("Subgroup", st["th"]),
+                Paragraph("Test n", st["th_r"]),
+                Paragraph("Real F1", st["th_r"]),
+                Paragraph("Synth F1", st["th_r"]),
+                Paragraph("Gap (R−S)", st["th_r"]),
+                Paragraph("Status", st["th"]),
+            ]]
+            for sg in m4_sorted[:6]:
+                raw_es = str(sg.get("evidence_status") or "")
+                es_lbl = "Insufficient data" if "insufficient" in raw_es.lower() else (
+                    "Observed concern" if "concern" in raw_es.lower() else (
+                        "Comparable" if "no clear" in raw_es.lower() else raw_es
+                    )
+                )
+                sg4_rows.append([
+                    Paragraph(_esc(_clip(_humanize_expr(sg.get("subgroup_definition") or sg.get("subgroup_name") or "Subgroup"), 40)), st["td"]),
+                    Paragraph(_fmt_int(sg.get("test_sample_count")), st["td_r"]),
+                    Paragraph(_fmt_num(sg.get("real_trained_f1"), ".3f"), st["td_r"]),
+                    Paragraph(_fmt_num(sg.get("synthetic_trained_f1"), ".3f"), st["td_r"]),
+                    Paragraph(_fmt_signed(sg.get("delta_f1"), 3), st["td_r"]),
+                    Paragraph(_esc(es_lbl), st["td_muted"]),
+                ])
+            story.append(_styled_table(sg4_rows, [CONTENT_W * 0.34, CONTENT_W * 0.09, CONTENT_W * 0.11, CONTENT_W * 0.11, CONTENT_W * 0.12, CONTENT_W * 0.23]))
+            if len(m4_sgs) > 6:
+                story.append(Spacer(1, 3))
+                story.append(Paragraph(f"Showing 6 of {len(m4_sgs)} evaluated subgroups. Small-sample subgroups carry high estimation variance.", st["body_sm"]))
+
+    # =====================================================================
+    # PAGE 5 — 4. AUTHENTICITY GAP ASSESSMENT
+    # =====================================================================
+    story.append(PageBreak())
+    story.append(Paragraph("4. Authenticity Gap Assessment", st["sec_title"]))
+    story.append(Paragraph("Specific discrepancies identified between the real-world reference and synthetic dataset across groups, patterns, relationships, and domain rules.", st["sec_intro"]))
+
+    if not m3["available"]:
+        story.append(_callout_box("<b>Not Evaluated.</b> Authenticity gap quantification results were not saved for this audit session.", st, accent=MUTED, bg=NEUTRAL_BG))
+    else:
+        aff = f" across {_fmt_int(m3['affected_features'])} affected feature(s)" if _is_number(m3.get("affected_features")) else ""
+        story.append(_callout_box(
+            f"<b>{m3['total']} finding(s) evaluated</b>{aff}: "
+            f"<b>{m3['confirmed']}</b> confirmed, <b>{m3['review']}</b> requiring review, and <b>{m3['exploratory']}</b> exploratory.",
+            st, accent=RED if m3["cat_counts"].get("Data rule violations", 0) > 0 else FOREST, bg=IVORY,
+        ))
+        story.append(Spacer(1, 10))
+
+        # 4-Category Table (always show all 4!)
+        cat_labels = [
+            ("Groups less represented", "Underrepresented Groups", "Real-world segments appearing less often in synthetic data."),
+            ("Different feature patterns", "Shifted Feature Patterns", "Single-column distributions whose typical values or spread shifted."),
+            ("Changed relationships", "Altered Relationships", "Paired variables whose joint relationship weakened or changed."),
+            ("Data rule violations", "Data Rule Violations", "Synthetic records violating domain or integrity constraints."),
+        ]
+        c_rows = [[Paragraph("Category", st["th"]), Paragraph("Count", st["th_r"]), Paragraph("Description", st["th"])]]
+        for key, label, desc in cat_labels:
+            cnt = int(m3["cat_counts"].get(key, 0))
+            cnt_txt = f"{cnt}" if cnt > 0 else "No findings detected"
+            c_rows.append([
+                Paragraph(_esc(label), st["td_b"]),
+                Paragraph(_esc(cnt_txt), st["td_r"] if cnt > 0 else st["td_muted"]),
+                Paragraph(_esc(desc), st["td_muted"]),
+            ])
+        story.append(_styled_table(c_rows, [CONTENT_W * 0.28, CONTENT_W * 0.20, CONTENT_W * 0.52], repeat_header=False))
+        story.append(Spacer(1, 10))
+
+        # Priority Findings Table (capped at 10; remainder noted for Appendix)
+        all_f = m3["findings"]
+        main_f = all_f[:8]
+        if main_f:
+            story.append(Paragraph("Priority Findings", st["h2"]))
+            p_rows = [[
+                Paragraph("Finding", st["th"]),
+                Paragraph("Real", st["th_r"]),
+                Paragraph("Synthetic", st["th_r"]),
+                Paragraph("Difference", st["th_r"]),
+                Paragraph("Evidence", st["th"]),
+                Paragraph("Implication", st["th"]),
+            ]]
+            for f in main_f:
+                ev_lbl, ev_col = _agq_evidence_label(f.get("evidence_status"))
+                ev_style = ParagraphStyle("ev3", parent=st["td_b"], textColor=ev_col, fontSize=7.0)
+                callout = (f.get("callouts") or [{}])[0].get("bold") if isinstance(f.get("callouts"), list) and f.get("callouts") else None
+                diff_txt = str(callout or f.get("diff_display") or "—")
+                title = _humanize_expr(f.get("title") or f.get("modal_title") or f.get("feature_or_group") or "Finding")
+                imp = _clip(f.get("why_might_matter") or f.get("how_different_summary") or "", 76)
+                p_rows.append([
+                    Paragraph(_esc(_clip(title, 46)), st["td_b"]),
+                    Paragraph(_esc(str(f.get("real_measurement") or "—")), st["td_r"]),
+                    Paragraph(_esc(str(f.get("synthetic_measurement") or "—")), st["td_r"]),
+                    Paragraph(_esc(_clip(diff_txt, 18)), st["td_r"]),
+                    Paragraph(_esc(ev_lbl.replace(" Finding", "")), ev_style),
+                    Paragraph(_esc(imp), st["td_muted"]),
+                ])
+            story.append(_styled_table(p_rows, [CONTENT_W * 0.23, CONTENT_W * 0.09, CONTENT_W * 0.10, CONTENT_W * 0.12, CONTENT_W * 0.13, CONTENT_W * 0.33]))
+            if len(all_f) > len(main_f):
+                story.append(Spacer(1, 5))
+                story.append(Paragraph(f"Showing the {len(main_f)} highest-priority findings of {len(all_f)}. Additional findings appear in the Appendix.", st["body_sm"]))
+
+        story.append(Spacer(1, 10))
+        story.append(Paragraph("Scope and Limitations", st["h2"]))
+        lim_bits: List[str] = []
+        if m3.get("eval_mode") == "exploratory_in_sample":
+            lim_bits.append("Due to sample size, this session used in-sample evaluation without an independent confirmation split.")
+        if m3["omitted_rels"] > 0:
+            lim_bits.append(f"{m3['omitted_rels']} lower-ranked relationship shift(s) were omitted from the main summary list.")
+        if m3["review"] + m3["exploratory"] > 0:
+            lim_bits.append("Exploratory and review-stage items did not meet full confirmatory criteria and should be interpreted cautiously.")
+        for eq in m3.get("evidence_quality") or []:
+            if str(eq.get("status") or "").lower() in ("moderate", "present"):
+                lim_bits.append(f"{eq.get('title') or eq.get('name')}: {eq.get('subtitle') or eq.get('desc')}")
+        if not lim_bits:
+            lim_bits.append("Findings reflect observed differences within the aligned features and tested sample sizes; rare unexamined combinations may still differ.")
+        story.append(Paragraph(_esc(" ".join(lim_bits)), st["body"]))
+
+    # =====================================================================
+    # PAGE 6 — 5. CONCLUSION AND RECOMMENDED ACTIONS
+    # =====================================================================
+    story.append(PageBreak())
+    story.append(Paragraph("5. Conclusion and Recommended Actions", st["sec_title"]))
+    story.append(Spacer(1, 4))
+
+    story.append(Paragraph("Final Conclusion", st["h2"]))
+    concl_parts: List[str] = []
+    if m1["available"] and _is_number(m1.get("score")):
+        concl_parts.append(f"The synthetic dataset achieved an aggregate statistical similarity index of {m1['score']:.1f} out of 100 across aligned features.")
+    else:
+        concl_parts.append("Aggregate statistical similarity was not evaluated in this session.")
+    if m2["available"] and m2["confirmed_issues"] > 0:
+        concl_parts.append(f"Important representation concerns remain, including {m2['confirmed_issues']:,} confirmed subgroup discrepancy(ies) ({m2['confirmed_missing']} absent, {m2['confirmed_under']} underrepresented).")
+    elif m2["available"]:
+        concl_parts.append("No confirmed subgroup representation gaps were flagged within the evaluated scope.")
+    if m3["available"] and m3["confirmed"] > 0:
+        concl_parts.append(f"Module 3 confirmed {m3['confirmed']} authenticity gap(s) across the evaluated categories.")
+    if m4["status"] == "Evaluated":
+        concl_parts.append(f"Predictive utility on '{m4['target']}' showed: {m4_short.lower()}.")
+    else:
+        concl_parts.append(f"Predictive utility was not confirmed ({m4['status'].lower()}).")
+    concl_parts.append("These findings describe observable discrepancies against the provided reference dataset; they do not establish universal authenticity, absence of bias, or suitability for every downstream use case.")
+    story.append(_callout_box(_esc(_word_cap(" ".join(concl_parts), 145)), st, accent=FOREST, bg=IVORY))
+    story.append(Spacer(1, 10))
+
+    story.append(Paragraph("Recommended Actions", st["h2"]))
+    recs: List[str] = []
+    if m2["available"] and m2["confirmed_missing"] > 0:
+        recs.append(f"Investigate the {m2['confirmed_missing']} absent subgroup(s) identified in Section 2 and adjust synthetic generation or sampling to restore coverage before using the dataset for those populations.")
+    elif m2["available"] and m2["confirmed_under"] > 0:
+        recs.append(f"Review the {m2['confirmed_under']} underrepresented subgroup(s) and verify whether lower representation materially affects intended analytical conclusions.")
+    if m3["available"] and m3["cat_counts"].get("Data rule violations", 0) > 0:
+        recs.append(f"Resolve the {m3['cat_counts']['Data rule violations']} domain rule violation(s) flagged in Section 4 by enforcing schema constraints or post-generation validation.")
+    if m1["available"] and m1.get("features") and m1["features"][0]["dist"] >= 0.15:
+        top_f = m1["features"][0]["name"]
+        recs.append(f"Inspect feature '{top_f}', which exhibited the largest observed distribution shift ({m1['features'][0]['diff_label']}), and reassess generation hyperparameters or preprocessing.")
+    if m3["available"] and m3["cat_counts"].get("Changed relationships", 0) > 0:
+        recs.append("Examine the altered variable relationships in Section 4 to confirm whether joint dependencies matter for planned modeling or reporting.")
+    if m4["status"] != "Evaluated":
+        recs.append("If this synthetic dataset will train downstream models, run a predictive utility evaluation against a suitable held-out outcome column.")
+    elif m4["status"] == "Evaluated":
+        if any(_is_number(m["delta"]) and (m["delta"] > 0.005 if m["lower_better"] else m["delta"] < -0.005) for m in m4["metrics"]):
+            recs.append("Reassess downstream predictive utility on held-out real records after addressing the leading representation and distribution discrepancies.")
+    if not m1["available"]:
+        recs.append("Run the Statistical Similarity evaluation so aggregate column-level resemblance can be reviewed alongside subgroup checks.")
+    if not recs:
+        recs.append("Continue monitoring future synthetic data releases with independent held-out real evaluations, especially for rare subgroups or newly introduced features.")
+
+    story.append(ListFlowable([ListItem(Paragraph(_esc(r), st["bullet"]), leftIndent=12) for r in recs[:6]], bulletType="bullet", start="•", leftIndent=12))
+    story.append(Spacer(1, 14))
+
+    story.append(Paragraph("Scope of Assurance", st["h2"]))
+    story.append(_callout_box(
+        "This report assesses the synthetic dataset against the provided reference data within the scope of the "
+        "implemented statistical and predictive evaluations. Results do not establish universal authenticity, "
+        "guarantee downstream model performance, or certify suitability for every application.",
+        st, accent=SAGE, bg=SAGE_LIGHT,
+    ))
+
+    # =====================================================================
+    # OPTIONAL APPENDIX — TECHNICAL DETAILS & SUPPLEMENTARY FINDINGS
+    # =====================================================================
+    story.append(PageBreak())
+    story.append(Paragraph("Appendix: Methodology & Additional Findings", st["sec_title"]))
+    story.append(Paragraph("Concise methodological parameters supporting reproducibility of the results presented in Sections 1–4.", st["sec_intro"]))
+
+    eq_delta = cfg.get("equivalence_delta")
+    seed_cfg = cfg.get("random_state")
+    app_rows = [
+        [Paragraph("Parameter", st["th"]), Paragraph("Value / Method", st["th"])],
+        [Paragraph("Distribution Metrics", st["td_b"]), Paragraph("Normalized Wasserstein-1 distance (numerical features); Total Variation Distance (categorical features); Frobenius correlation error (relationships).", st["td"])],
+        [Paragraph("Subgroup Uncertainty", st["td_b"]), Paragraph("Wilson 95% score intervals for proportions; two-proportion comparison with Benjamini–Hochberg False Discovery Rate control (q = 0.05, distinct from family-wise error rate).", st["td"])],
+        [Paragraph("Equivalence Testing", st["td_b"]), Paragraph(f"Two One-Sided Tests (TOST) with margin ±{_fmt_num(eq_delta, '.3f')}" if _is_number(eq_delta) else "Two One-Sided Tests (TOST) equivalence screening where configured.", st["td"])],
+        [Paragraph("Evaluation Split Sizes", st["td_b"]), Paragraph(f"Reference: {_fmt_int(ds['real_rows'])} records  ·  Synthetic: {_fmt_int(ds['synth_rows'])} records" + (f"  ·  Held-out test: {_fmt_int(m4['test_n'])} records" if _is_number(m4.get("test_n")) else ""), st["td"])],
+        [Paragraph("Predictive Protocol", st["td_b"]), Paragraph(f"TRTR vs TSTR on shared held-out real records. Model: {_esc(m4.get('model_family') or 'Not evaluated')}. Seed: {_esc(m4.get('seed') if m4.get('seed') is not None else (seed_cfg if seed_cfg is not None else 'Not configured'))}.", st["td"])],
+        [Paragraph("Test-Set Isolation", st["td_b"]), Paragraph(
+            f"Status: {_esc(str(m4.get('prov_status') or 'Unverified').replace('_', ' ').title())}. Exact record overlaps: {_fmt_int(m4.get('overlap_count'), 'Not recorded')}." if m4["status"] == "Evaluated" else "Not applicable (predictive evaluation not performed).",
+            st["td"],
+        )],
+    ]
+    story.append(_styled_table(app_rows, [CONTENT_W * 0.28, CONTENT_W * 0.72], repeat_header=False))
+
+    extra_m3 = m3["findings"][8:] if m3["available"] and len(m3["findings"]) > 8 else []
+    if extra_m3:
+        story.append(Spacer(1, 12))
+        story.append(Paragraph(f"Additional Authenticity Findings ({len(extra_m3)} items beyond Section 4)", st["h2"]))
+        ex_rows = [[
+            Paragraph("Finding", st["th"]),
+            Paragraph("Category", st["th"]),
+            Paragraph("Real", st["th_r"]),
+            Paragraph("Synthetic", st["th_r"]),
+            Paragraph("Evidence", st["th"]),
+        ]]
+        cat_short = {
+            "Groups less represented": "Underrepresented",
+            "Different feature patterns": "Pattern shift",
+            "Changed relationships": "Relationship",
+            "Data rule violations": "Rule violation",
+        }
+        for f in extra_m3[:25]:
+            ev_lbl, _ = _agq_evidence_label(f.get("evidence_status"))
+            ex_rows.append([
+                Paragraph(_esc(_clip(_humanize_expr(f.get("title") or f.get("feature_or_group") or "Finding"), 52)), st["td"]),
+                Paragraph(_esc(cat_short.get(str(f.get("gap_category") or ""), str(f.get("gap_category") or ""))), st["td_muted"]),
+                Paragraph(_esc(str(f.get("real_measurement") or "—")), st["td_r"]),
+                Paragraph(_esc(str(f.get("synthetic_measurement") or "—")), st["td_r"]),
+                Paragraph(_esc(ev_lbl.replace(" Finding", "")), st["td_muted"]),
+            ])
+        story.append(_styled_table(ex_rows, [CONTENT_W * 0.42, CONTENT_W * 0.17, CONTENT_W * 0.12, CONTENT_W * 0.13, CONTENT_W * 0.16]))
+
+    doc.build(story, canvasmaker=lambda *a, **kw: _AvishkarCanvas(*a, session_id=session_id, **kw))
+    buf.seek(0)
+    return buf
+
+
+class AuthentiCheckPdfGenerator:
+    """Backwards-compatible class wrapper around generate_audit_pdf()."""
+
+    def __init__(self, session_data: Dict[str, Any]):
+        self.session_data = session_data if isinstance(session_data, dict) else {}
+
+    def generate(self) -> io.BytesIO:
+        return generate_audit_pdf(self.session_data)
