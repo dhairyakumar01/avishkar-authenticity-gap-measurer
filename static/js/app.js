@@ -6828,27 +6828,46 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
         const trtr = res.trtr_baseline;
         const tstr = res.tstr_synthetic;
         const diff = res.utility_difference || {};
+        const isSizeMatched = res.comparison_basis === "size_matched";
+        const rN = typeof trtr.training_samples === "number" ? trtr.training_samples.toLocaleString() : "—";
+        const sN = typeof tstr.training_samples === "number" ? tstr.training_samples.toLocaleString() : "—";
+        const tN = typeof trtr.test_samples === "number" ? trtr.test_samples.toLocaleString() : "—";
+        const basisTag = isSizeMatched ? " [Size-Matched]" : "";
+        const unadj = res.unadjusted_comparison;
+        const unadjRow = (unadj && unadj.utility_difference)
+          ? `<tr style="background: #f8fafc; color: #64748b; font-size: 0.8rem;">
+              <td>4. Unadjusted Delta (TSTR n=${Number(unadj.tstr_synthetic?.training_samples || 0).toLocaleString()} vs TRTR n=${Number(unadj.trtr_baseline?.training_samples || 0).toLocaleString()})</td>
+              <td class="num">${_fmtMetric(unadj.utility_difference.balanced_accuracy_gap, true)}</td>
+              <td class="num">${_fmtMetric(unadj.utility_difference.macro_f1_gap, true)}</td>
+              <td class="num">${_fmtMetric(unadj.utility_difference.roc_auc_gap, true)}</td>
+              <td class="num">${_fmtMetric(unadj.utility_difference.pr_auc_gap, true)}</td>
+            </tr>`
+          : "";
         tbody.innerHTML = `
           <tr style="background: #ecfdf5;">
-            <td style="font-weight: 600;">1. Real Training Data (TRTR Baseline)</td>
+            <td style="font-weight: 600;">1. Real Training Data (TRTR${basisTag}, n=${escapeHtml(rN)})</td>
             <td class="num">${_fmtMetric(trtr.balanced_accuracy)}</td>
             <td class="num">${_fmtMetric(trtr.macro_f1)}</td>
             <td class="num" style="font-weight: 700;">${_fmtMetric(trtr.roc_auc)}</td>
             <td class="num">${_fmtMetric(trtr.pr_auc)}</td>
           </tr>
           <tr>
-            <td style="font-weight: 500;">2. Synthetic Training Data (TSTR Synthetic)</td>
+            <td style="font-weight: 500;">2. Synthetic Training Data (TSTR${basisTag}, n=${escapeHtml(sN)})</td>
             <td class="num">${_fmtMetric(tstr.balanced_accuracy)}</td>
             <td class="num">${_fmtMetric(tstr.macro_f1)}</td>
             <td class="num">${_fmtMetric(tstr.roc_auc)}</td>
             <td class="num">${_fmtMetric(tstr.pr_auc)}</td>
           </tr>
           <tr style="background: var(--surface-subtle);">
-            <td style="font-weight: 600; color: var(--text-secondary);">3. Overall Utility Delta (TSTR &minus; TRTR)</td>
+            <td style="font-weight: 600; color: var(--text-secondary);">3. Overall Utility Delta (TSTR &minus; TRTR${basisTag}, test n=${escapeHtml(tN)})</td>
             <td class="num" style="font-weight: 600; color: ${_metricDeltaColor(diff.balanced_accuracy_gap)};">${_fmtMetric(diff.balanced_accuracy_gap, true)}</td>
             <td class="num" style="font-weight: 600; color: ${_metricDeltaColor(diff.macro_f1_gap)};">${_fmtMetric(diff.macro_f1_gap, true)}</td>
             <td class="num" style="font-weight: 700; color: ${_metricDeltaColor(diff.roc_auc_gap)};">${_fmtMetric(diff.roc_auc_gap, true)}</td>
             <td class="num" style="font-weight: 600; color: ${_metricDeltaColor(diff.pr_auc_gap)};">${_fmtMetric(diff.pr_auc_gap, true)}</td>
+          </tr>
+          ${unadjRow}
+          <tr style="background: #fffbeb; color: #78350f; font-size: 0.78rem;">
+            <td colspan="5" style="padding: 8px 12px;">Single held-out split (no overall CI or multi-seed variance estimate); do not claim statistically significant superiority or parity from point deltas alone.</td>
           </tr>
         `;
       } else if (res.real_benchmark_trtr && res.synthetic_baseline_tstr) {

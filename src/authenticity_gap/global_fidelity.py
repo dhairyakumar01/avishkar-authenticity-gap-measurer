@@ -315,13 +315,14 @@ def compute_frobenius_correlation_error(
     precomputed_synth_corr: Optional[pd.DataFrame] = None,
 ) -> Tuple[Optional[float], Optional[float], Dict[str, Any]]:
     """
-    Compute Frobenius correlation-matrix error between real and synthetic data
+    Compute normalized Frobenius correlation-matrix error between real and synthetic data
     for applicable numeric features:
-    
-    CorrErr_F = || C_synth - C_real ||_F / sqrt(p*(p-1))
-    
-    where C_real and C_synth are the p x p Pearson correlation matrices.
-    For p < 2, CorrErr_F is undefined (returns None).
+
+    CorrErr_F = || C_synth - C_real ||_F / (2 * sqrt(valid_pairs))
+
+    Because correlation differences lie in [-2, +2], dividing by 2 * sqrt(valid_pairs)
+    maps CorrErr_F strictly onto [0, 1] (matching W_norm and TVD scales).
+    For p < 2 or zero finite off-diagonal pairs, CorrErr_F is undefined (returns None).
     """
     valid_num_cols = [c for c in numeric_columns if c in real_df.columns and c in synthetic_df.columns]
     p = len(valid_num_cols)
@@ -381,9 +382,17 @@ def compute_global_fidelity_index(
 ) -> Dict[str, Any]:
     """
     Calculate Global Fidelity Index (GFI):
-    
-    GFI = 100 * [1 - 0.4 * W_norm_bar - 0.3 * TVD_bar - 0.3 * CorrErr_F]
-    
+
+    GFI = 100 * [1 - 0.4 * W_norm_bar - 0.3 * TVD_bar - 0.3 * AssocErr]
+
+    where:
+    - W_norm_bar = mean_j min(1.0, W_1(P_real,j, P_synth,j) / std_real,j) in [0, 1]
+    - TVD_bar    = mean_k (0.5 * sum_c |p_synth,k(c) - p_real,k(c)|) in [0, 1]
+    - AssocErr   = 0.5 * CorrErr_F + 0.5 * CatAssocErr when both numeric and categorical
+                   association pairs exist (else the available component), with
+                   CorrErr_F = ||C_synth - C_real||_F / (2 * sqrt(valid_pairs)) in [0, 1]
+                   and CatAssocErr = mean |V_synth - V_real| (empirical Cramér's V) in [0, 1].
+
     Handles undefined or unavailable components explicitly by re-weighting
     available components proportionally and documenting availability.
     """
@@ -408,7 +417,7 @@ def compute_global_fidelity_index(
             "tvd_penalty": 0.0,
             "corr_err_f": None,
             "corr_err_penalty": 0.0,
-            "formula": "GFI = 100 * [1 - 0.4*W_norm - 0.3*TVD - 0.3*CorrErr_F]",
+            "formula": "GFI = 100 * [1 - 0.4*W_norm - 0.3*TVD - 0.3*AssocErr], AssocErr = 0.5*CorrErr_F + 0.5*CatAssocErr",
             "interpretation": "Insufficient eligible features to calculate Global Fidelity Index.",
             "limitations": (
                 "Global Fidelity primarily captures marginal distribution similarity and "
@@ -448,7 +457,14 @@ def compute_global_fidelity_index(
         "corr_err_weight": round(scaled_corr_weight, 2),
         "corr_err_penalty": corr_penalty,
         "is_partially_weighted": is_partially_weighted,
-        "formula": "GFI = 100 * [1 - 0.4*W_norm - 0.3*TVD - 0.3*CorrErr_F]",
+        "formula": "GFI = 100 * [1 - 0.4*W_norm - 0.3*TVD - 0.3*AssocErr], AssocErr = 0.5*CorrErr_F + 0.5*CatAssocErr",
+        "normalization_notes": {
+            "w_norm": "min(1.0, W_1 / std_real) — asymmetric reference-SD scaling; clamped at 1.0.",
+            "tvd": "0.5 * sum(|p_synth - p_real|) — bounded [0, 1]; finite-sample upward bias for high cardinality.",
+            "corr_err_f": "||C_synth - C_real||_F / (2 * sqrt(valid_pairs)) — maps [-2, +2] correlation shifts to [0, 1].",
+            "cat_assoc_err": "mean(|CramerV_synth - CramerV_real|) — empirical Cramér's V (uncorrected for high-cardinality bias).",
+            "assoc_err_blend": "0.5 * CorrErr_F + 0.5 * CatAssocErr when both exist, else whichever is available.",
+        },
         "limitations": (
             "Global Fidelity primarily captures marginal distribution similarity and "
             "low-order linear relationships. It can remain high even when important subgroups "
@@ -1715,6 +1731,7 @@ def evaluate_global_fidelity(
     )
     gfi_result["cat_assoc_err"] = round(cat_assoc_err, 4) if cat_assoc_err is not None else None
     gfi_result["num_corr_err_f"] = round(norm_frob, 4) if norm_frob is not None else None
+    gfi_result["combined_assoc_err"] = round(combined_assoc_err, 4) if combined_assoc_err is not None else None
 
     # Track maximum missingness-rate discrepancy explicitly (D8 + S3A-D3: per-dataset denominators!)
     missing_shifts_detail = []

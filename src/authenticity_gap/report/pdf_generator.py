@@ -508,7 +508,31 @@ class AuthentiCheckPdfGenerator:
                 "protocol_notes": [],
             }
 
-        if isinstance(m4_res.get("overall_real_metrics"), dict) or isinstance(m4_res.get("overall_synthetic_metrics"), dict):
+        sm_raw = m4_res.get("size_matched_comparison") if isinstance(m4_res.get("size_matched_comparison"), dict) else None
+        if isinstance(sm_raw, dict) and sm_raw.get("matched_training_size") is not None:
+            matched_n = int(sm_raw["matched_training_size"])
+            test_n_sm = _first_not_none(
+                m4_res.get("test_record_count"),
+                (ut.get("trtr_baseline") or {}).get("test_samples") if isinstance(ut.get("trtr_baseline"), dict) else None,
+            )
+            trtr = {
+                "balanced_accuracy": sm_raw.get("overall_real_balanced_accuracy"),
+                "macro_f1": sm_raw.get("overall_real_macro_f1"),
+                "roc_auc": sm_raw.get("overall_real_roc_auc"),
+                "pr_auc": sm_raw.get("overall_real_pr_auc"),
+                "training_samples": matched_n,
+                "test_samples": test_n_sm,
+            }
+            tstr = {
+                "balanced_accuracy": sm_raw.get("overall_synthetic_matched_balanced_accuracy"),
+                "macro_f1": sm_raw.get("overall_synthetic_matched_macro_f1"),
+                "roc_auc": sm_raw.get("overall_synthetic_matched_roc_auc"),
+                "pr_auc": sm_raw.get("overall_synthetic_matched_pr_auc"),
+                "training_samples": matched_n,
+                "test_samples": test_n_sm,
+            }
+            schema_kind = "authoritative_module4_size_matched"
+        elif isinstance(m4_res.get("overall_real_metrics"), dict) or isinstance(m4_res.get("overall_synthetic_metrics"), dict):
             trtr = m4_res.get("overall_real_metrics") if isinstance(m4_res.get("overall_real_metrics"), dict) else {}
             tstr = m4_res.get("overall_synthetic_metrics") if isinstance(m4_res.get("overall_synthetic_metrics"), dict) else {}
             schema_kind = "authoritative_module4"
@@ -596,7 +620,12 @@ class AuthentiCheckPdfGenerator:
                     "Observed TRTR–TSTR gaps reflect both synthetic data quality and unequal training sample sizes; "
                     "they should not be read as a size-matched causal comparison."
                 )
-        elif schema_kind == "authoritative_module4":
+        elif schema_kind in ("authoritative_module4", "authoritative_module4_size_matched"):
+            if schema_kind == "authoritative_module4_size_matched":
+                protocol_notes.append(
+                    f"Headline comparison is SIZE-MATCHED (TRTR train n={_fmt_int(trtr_train_n)}, "
+                    f"TSTR train n={_fmt_int(tstr_train_n)}, held-out real test n={_fmt_int(test_n)})."
+                )
             if m4_res.get("protocol_summary"):
                 protocol_notes.append(str(m4_res["protocol_summary"]))
             if ut.get("positive_label_selection_note"):
@@ -604,6 +633,8 @@ class AuthentiCheckPdfGenerator:
             sm = m4_res.get("size_matched_comparison")
             if isinstance(sm, dict) and sm.get("disclosure"):
                 protocol_notes.append(str(sm["disclosure"]))
+            if ut.get("uncertainty_note"):
+                protocol_notes.append(str(ut["uncertainty_note"]))
             for lim in (m4_res.get("validation_warnings") or [])[:4]:
                 protocol_notes.append(f"Warning: {lim}")
         elif schema_kind == "legacy_summary":
@@ -1050,9 +1081,10 @@ class AuthentiCheckPdfGenerator:
             tgt_name = self._m4.get("target_column")
             tgt_clause = f" for target '{xml_escape(str(tgt_name))}'" if tgt_name else ""
             if gap is not None:
+                basis_lbl = " [size-matched]" if self._m4.get("schema_kind") == "authoritative_module4_size_matched" else ""
                 sentences.append(
-                    f"<b>Downstream Predictive Utility (Module 4):</b> Observed Macro F1 gap (TSTR − TRTR){tgt_clause} is "
-                    f"<b>{gap:+.4f}</b> (TRTR={_fmt_num(f1_entry.get('trtr'))}, TSTR={_fmt_num(f1_entry.get('tstr'))})."
+                    f"<b>Downstream Predictive Utility (Module 4):</b> Observed Macro F1 gap (TSTR − TRTR){tgt_clause}{basis_lbl} is "
+                    f"<b>{gap:+.4f}</b> (TRTR={_fmt_num(f1_entry.get('trtr'))}, TSTR={_fmt_num(f1_entry.get('tstr'))}; single split, no overall CI)."
                 )
             else:
                 sentences.append(
@@ -1105,7 +1137,9 @@ class AuthentiCheckPdfGenerator:
         elements.append(
             Paragraph(
                 "Evaluates macro distribution similarity across aligned columns. The Global Fidelity Index (GFI) is defined on "
-                "a <b>0–100 scale</b>: <code>GFI = 100 × [1 − 0.4·W_norm − 0.3·TVD − 0.3·CorrErr_F]</code> "
+                "a <b>0–100 scale</b>: <code>GFI = 100 × [1 − 0.4·W_norm − 0.3·TVD − 0.3·AssocErr]</code>, "
+                "where <code>AssocErr = 0.5·CorrErr_F + 0.5·CatAssocErr</code> (numeric Frobenius normalized by "
+                "<code>2·√valid_pairs</code> + mean |Δ Cramér's V| when both exist) "
                 "(re-weighted proportionally if a component is unavailable).",
                 self.styles["Body"],
             )
@@ -1200,7 +1234,7 @@ class AuthentiCheckPdfGenerator:
                 Paragraph(_interp_wnorm(w_norm), self.styles["TableCell"]),
             ],
             [
-                Paragraph("Correlation Matrix Frobenius Gap (CorrErr_F)", self.styles["TableCell"]),
+                Paragraph("Association Gap (AssocErr: CorrErr_F + Cramér's V)", self.styles["TableCell"]),
                 Paragraph("&le; 0.1500", self.styles["TableCellNum"]),
                 Paragraph(corr_str, self.styles["TableCellNum"]),
                 Paragraph(_interp_corr(corr_f), self.styles["TableCell"]),
@@ -1815,7 +1849,7 @@ class AuthentiCheckPdfGenerator:
             f"<b>Two One-Sided Tests (TOST):</b> Symmetrical equivalence bounds [&minus;&delta;, +&delta;] with {delta_desc}.",
             "<b>Uncertainty Estimation:</b> 95% Newcombe hybrid score confidence intervals for <b>independent</b> proportions (Wilson score bounds combined across reference and synthetic samples).",
             "<b>Multiple Testing Correction:</b> Benjamini-Hochberg procedure controlling the expected <b>False Discovery Rate (FDR)</b> at q = 0.05 (distinct from family-wise error rate control).",
-            "<b>Global Fidelity Index (GFI):</b> Defined on [0, 100] as a weighted composite of std-normalized Wasserstein-1 distance (W_norm), mean categorical TVD, and correlation matrix Frobenius gap (CorrErr_F). High GFI does not rule out localized subgroup omissions.",
+            "<b>Global Fidelity Index (GFI):</b> Defined on [0, 100] as 100 × [1 − 0.4·W_norm − 0.3·TVD − 0.3·AssocErr], where W_norm = min(1, W₁/std_real), TVD is mean categorical total variation distance, and AssocErr blends normalized Pearson Frobenius gap (÷ 2·√valid_pairs) with mean |Δ Cramér's V|. High GFI does not rule out localized subgroup omissions.",
             "<b>Relative Representation Ratio (RR):</b> Descriptive multiplicative ratio (p_synth / p_ref); undefined when either reference or synthetic count is zero. Never substituted for formal hypothesis testing.",
             "<b>Limitations:</b> Zero exact record overlap does not prove formal differential privacy or rule out non-exact generator leakage; absence of statistical rejection (indeterminate evidence) does not confirm equivalence.",
         ]

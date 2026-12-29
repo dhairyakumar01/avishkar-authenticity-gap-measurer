@@ -149,6 +149,55 @@ def _fast_cramers_v(s1_codes: np.ndarray, s2_codes: np.ndarray, k1: int, k2: int
     return float(min(1.0, math.sqrt(max(0.0, chi2 / (n * min_dim)))))
 
 
+def _asymptotic_if_corr_diff_p(
+    real_a: pd.Series,
+    real_b: pd.Series,
+    synth_a: pd.Series,
+    synth_b: pd.Series,
+) -> Optional[float]:
+    """
+    Two-sample asymptotic influence-function sandwich z-test for Pearson correlation
+    difference (H0: rho_synth == rho_real):
+        psi_i = u_i * v_i - 0.5 * r * (u_i^2 + v_i^2),  SE = std(psi, ddof=1) / sqrt(n)
+        Z = (r_synth - r_real) / sqrt(SE_real^2 + SE_synth^2) ~ N(0, 1) asymptotically.
+
+    Provides continuous p-value resolution (no 1/(B+1) bootstrap floor that blocks BH FDR
+    detection of isolated defects on large datasets with many pairs), O(n) runtime, and
+    negligible memory overhead. Requires finite fourth moments (standard large-n regime).
+    """
+    try:
+        r_df = pd.DataFrame({"a": pd.to_numeric(real_a, errors="coerce"), "b": pd.to_numeric(real_b, errors="coerce")}).dropna()
+        s_df = pd.DataFrame({"a": pd.to_numeric(synth_a, errors="coerce"), "b": pd.to_numeric(synth_b, errors="coerce")}).dropna()
+        nr, ns = len(r_df), len(s_df)
+        if nr < 30 or ns < 30:
+            return None
+
+        def _if_se(x: np.ndarray, y: np.ndarray) -> Optional[Tuple[float, float]]:
+            xc = x - x.mean()
+            yc = y - y.mean()
+            sx, sy = float(np.std(xc, ddof=0)), float(np.std(yc, ddof=0))
+            if sx <= 1e-12 or sy <= 1e-12:
+                return None
+            u, v = xc / sx, yc / sy
+            r = float(np.mean(u * v))
+            psi = u * v - 0.5 * r * (u * u + v * v)
+            se = float(np.std(psi, ddof=1) / math.sqrt(len(u)))
+            return r, max(se, 1e-12)
+
+        r_est = _if_se(r_df["a"].to_numpy(dtype=float), r_df["b"].to_numpy(dtype=float))
+        s_est = _if_se(s_df["a"].to_numpy(dtype=float), s_df["b"].to_numpy(dtype=float))
+        if r_est is None or s_est is None:
+            return None
+        rr, sr = r_est
+        rs, ss = s_est
+        obs_z = abs(rs - rr) / math.sqrt(sr * sr + ss * ss)
+        if not math.isfinite(obs_z):
+            return None
+        return float(2.0 * stats.norm.sf(obs_z))
+    except Exception:
+        return None
+
+
 def _studentized_boot_corr_diff_p(
     real_a: pd.Series,
     real_b: pd.Series,
@@ -156,6 +205,7 @@ def _studentized_boot_corr_diff_p(
     synth_b: pd.Series,
     n_boot: int = 299,
     seed: int = 0,
+    prefer_asymptotic_min_n: int = 2000,
 ) -> Optional[float]:
     """
     Two-sample studentized nonparametric bootstrap test for Pearson correlation difference
@@ -197,6 +247,12 @@ def _studentized_boot_corr_diff_p(
         obs_t = abs(rs - rr) / math.sqrt(sr * sr + ss * ss)
         if not math.isfinite(obs_t):
             return None
+
+        # Large-N regime: use asymptotic influence-function sandwich z-test to avoid the
+        # 1/(B+1) bootstrap p-value floor (e.g., 1/200=0.005 * 105 pairs = 0.525) that
+        # otherwise blinds BH FDR against isolated correlation defects at N > 10,000.
+        if min(nr, ns) >= prefer_asymptotic_min_n or (max(nr, ns) > 10000 and min(nr, ns) >= 500):
+            return float(2.0 * stats.norm.sf(obs_t))
 
         rng = np.random.default_rng(seed)
 
@@ -1281,13 +1337,23 @@ def quantify_authenticity_gaps(
                     )
                     rel_test_status.append("tested_permutation_spearman" if p_val is not None else "insufficient_data")
                 else:
-                    p_val = _studentized_boot_corr_diff_p(
-                        real_df[col_a], real_df[col_b],
-                        synth_df[col_a], synth_df[col_b],
-                        n_boot=299,
-                        seed=0,
-                    )
-                    rel_test_status.append("tested_studentized_bootstrap_pearson" if p_val is not None else "insufficient_data")
+                    r_n = int(pd.DataFrame({"a": pd.to_numeric(real_df[col_a], errors="coerce"), "b": pd.to_numeric(real_df[col_b], errors="coerce")}).dropna().shape[0])
+                    s_n = int(pd.DataFrame({"a": pd.to_numeric(synth_df[col_a], errors="coerce"), "b": pd.to_numeric(synth_df[col_b], errors="coerce")}).dropna().shape[0])
+                    use_asymp = (min(r_n, s_n) >= 2000) or (max(r_n, s_n) > 10000 and min(r_n, s_n) >= 500)
+                    if use_asymp:
+                        p_val = _asymptotic_if_corr_diff_p(
+                            real_df[col_a], real_df[col_b],
+                            synth_df[col_a], synth_df[col_b],
+                        )
+                        rel_test_status.append("tested_asymptotic_if_pearson" if p_val is not None else "insufficient_data")
+                    else:
+                        p_val = _studentized_boot_corr_diff_p(
+                            real_df[col_a], real_df[col_b],
+                            synth_df[col_a], synth_df[col_b],
+                            n_boot=299,
+                            seed=0,
+                        )
+                        rel_test_status.append("tested_studentized_bootstrap_pearson" if p_val is not None else "insufficient_data")
             else:
                 p_val = None
                 rel_test_status.append("missing_raw_columns")
@@ -1327,7 +1393,11 @@ def quantify_authenticity_gaps(
                     else (
                         "within-sample ranked permutation Spearman test"
                         if "spearman" in m_type.lower()
-                        else "studentized influence-function bootstrap Pearson test"
+                        else (
+                            "asymptotic influence-function sandwich Pearson z-test"
+                            if t_status == "tested_asymptotic_if_pearson"
+                            else "studentized influence-function bootstrap Pearson test"
+                        )
                     )
                 )
                 rel_expl = (

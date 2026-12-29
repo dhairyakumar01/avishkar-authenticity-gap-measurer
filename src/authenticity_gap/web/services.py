@@ -2637,14 +2637,11 @@ def _run_utility_evaluation(
 
         top_status = "failed" if eval_res.status == EvaluationStatus.FAILED else "completed"
 
-        return {
-            "status": top_status,
-            "authoritative_engine": "Module4Evaluator",
-            "target_column": target_column,
-            "positive_class": str(pos_label),
-            "positive_label_selection_note": pos_label_note,
-            "classifier_family": canon_family,
-            "evaluation_seeds": [int(random_state)],
+        # Promote size-matched comparison as headline TRTR/TSTR whenever training sizes differ
+        # so equal-size uploads (80% real train vs 100% synthetic train) do not confound headline deltas.
+        sm = mod4_result_dict.get("size_matched_comparison") if isinstance(mod4_result_dict, dict) else None
+        has_sm = isinstance(sm, dict) and sm.get("matched_training_size") is not None
+        unadjusted_comp = {
             "trtr_baseline": {
                 "balanced_accuracy": real_m.balanced_accuracy if real_m else None,
                 "macro_f1": real_m.macro_f1 if real_m else None,
@@ -2675,6 +2672,66 @@ def _run_utility_evaluation(
                 "roc_auc_gap": _gap(synth_m.roc_auc if synth_m else None, real_m.roc_auc if real_m else None),
                 "pr_auc_gap": _gap(synth_m.pr_auc if synth_m else None, real_m.pr_auc if real_m else None),
             },
+        }
+        if has_sm:
+            matched_n = int(sm["matched_training_size"])
+            headline_trtr = {
+                "balanced_accuracy": sm.get("overall_real_balanced_accuracy"),
+                "macro_f1": sm.get("overall_real_macro_f1"),
+                "roc_auc": sm.get("overall_real_roc_auc"),
+                "pr_auc": sm.get("overall_real_pr_auc"),
+                "precision": sm.get("overall_real_precision"),
+                "recall": sm.get("overall_real_recall"),
+                "f1": sm.get("overall_real_f1"),
+                "accuracy": None,
+                "training_samples": matched_n,
+                "test_samples": eval_res.test_record_count,
+            }
+            headline_tstr = {
+                "balanced_accuracy": sm.get("overall_synthetic_matched_balanced_accuracy"),
+                "macro_f1": sm.get("overall_synthetic_matched_macro_f1"),
+                "roc_auc": sm.get("overall_synthetic_matched_roc_auc"),
+                "pr_auc": sm.get("overall_synthetic_matched_pr_auc"),
+                "precision": sm.get("overall_synthetic_matched_precision"),
+                "recall": sm.get("overall_synthetic_matched_recall"),
+                "f1": sm.get("overall_synthetic_matched_f1"),
+                "accuracy": None,
+                "training_samples": matched_n,
+                "test_samples": eval_res.test_record_count,
+            }
+            headline_diff = {
+                "balanced_accuracy_gap": _gap(headline_tstr["balanced_accuracy"], headline_trtr["balanced_accuracy"]),
+                "macro_f1_gap": _gap(headline_tstr["macro_f1"], headline_trtr["macro_f1"]),
+                "roc_auc_gap": _gap(headline_tstr["roc_auc"], headline_trtr["roc_auc"]),
+                "pr_auc_gap": _gap(headline_tstr["pr_auc"], headline_trtr["pr_auc"]),
+            }
+            comparison_basis = "size_matched"
+        else:
+            headline_trtr = unadjusted_comp["trtr_baseline"]
+            headline_tstr = unadjusted_comp["tstr_synthetic"]
+            headline_diff = unadjusted_comp["utility_difference"]
+            comparison_basis = "matched_naturally"
+
+        uncertainty_note = (
+            f"Single held-out split (random_state={int(random_state)}, test_size={test_size:.2f}); "
+            "point estimates do not quantify model-training or split variance and must not be read "
+            "as statistically significant superiority or parity without multi-seed / CI estimation."
+        )
+
+        return {
+            "status": top_status,
+            "authoritative_engine": "Module4Evaluator",
+            "target_column": target_column,
+            "positive_class": str(pos_label),
+            "positive_label_selection_note": pos_label_note,
+            "classifier_family": canon_family,
+            "evaluation_seeds": [int(random_state)],
+            "comparison_basis": comparison_basis,
+            "uncertainty_note": uncertainty_note,
+            "trtr_baseline": headline_trtr,
+            "tstr_synthetic": headline_tstr,
+            "utility_difference": headline_diff,
+            "unadjusted_comparison": unadjusted_comp if has_sm else None,
             "protocol_summary": eval_res.protocol_summary,
             "subgroup_adaptation_diagnostics": subgroup_adaptation_diagnostics,
             "module4_result": mod4_result_dict,

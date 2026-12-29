@@ -241,20 +241,27 @@ def test_single_authoritative_engine_no_legacy_hgb_in_services():
     assert res["authoritative_engine"] == "Module4Evaluator"
     m4_real = res["module4_result"]["overall_real_metrics"]
     m4_synth = res["module4_result"]["overall_synthetic_metrics"]
-    assert res["trtr_baseline"]["balanced_accuracy"] == m4_real["balanced_accuracy"]
-    assert res["trtr_baseline"]["macro_f1"] == m4_real["macro_f1"]
-    assert res["trtr_baseline"]["roc_auc"] == m4_real["roc_auc"]
-    assert res["trtr_baseline"]["pr_auc"] == m4_real["pr_auc"]
-    assert res["tstr_synthetic"]["macro_f1"] == m4_synth["macro_f1"]
+    sm = res["module4_result"]["size_matched_comparison"]
+    # Headline metrics are promoted to size-matched comparison when real train != synth train
+    assert res["comparison_basis"] == "size_matched"
+    assert res["trtr_baseline"]["balanced_accuracy"] == sm["overall_real_balanced_accuracy"]
+    assert res["trtr_baseline"]["macro_f1"] == sm["overall_real_macro_f1"]
+    assert res["trtr_baseline"]["roc_auc"] == sm["overall_real_roc_auc"]
+    assert res["trtr_baseline"]["pr_auc"] == sm["overall_real_pr_auc"]
+    assert res["tstr_synthetic"]["macro_f1"] == sm["overall_synthetic_matched_macro_f1"]
+    # Unadjusted metrics are preserved faithfully alongside
+    assert res["unadjusted_comparison"]["tstr_synthetic"]["macro_f1"] == m4_synth["macro_f1"]
+    assert res["unadjusted_comparison"]["trtr_baseline"]["macro_f1"] == m4_real["macro_f1"]
     # Provenance must remain review_required when metadata was not provided
     assert res["module4_result"]["provenance_check"]["status"] == "review_required"
 
-    # PDF must report the EXACT same authoritative metrics and status
+    # PDF must report the EXACT same authoritative size-matched headline metrics and status
     pdf_bio = generate_audit_pdf({"id": "auth_sync", "name": "Sync Test", "utility_results": res})
     reader = pypdf.PdfReader(io.BytesIO(pdf_bio.getvalue()))
     text = " ".join(" ".join((p.extract_text() or "").split()) for p in reader.pages)
-    assert f"{m4_real['macro_f1']:.4f}" in text
-    assert f"{m4_synth['macro_f1']:.4f}" in text
+    assert f"{sm['overall_real_macro_f1']:.4f}" in text
+    assert f"{sm['overall_synthetic_matched_macro_f1']:.4f}" in text
+    assert "size-matched" in text.lower()
     assert "Review Required" in text
     assert "LogisticRegression" in text
     assert "HistGradientBoostingClassifier" not in text

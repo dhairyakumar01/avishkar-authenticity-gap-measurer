@@ -257,21 +257,21 @@ def test_multi_dataset_switching_isolation(tmp_path):
     cl = app.test_client()
 
     specs = [
-        ("adult", 180, 3, "cat_a", "bin_y"),
-        ("student", 120, 2, "cat_b", "internet"),
-        ("credit", 200, 4, "cat_c", "default_flag"),
-        ("chicago", 150, 1, "cat_d", None),
+        ("adult", 180, 3, "cat_a", "bin_y", 101),
+        ("student", 160, 2, "cat_b", "internet", 202),
+        ("credit", 200, 4, "cat_c", "default_flag", 303),
+        ("chicago", 150, 1, "cat_d", None, 404),
     ]
     created = {}
-    for name, n, n_num, cat_col, bin_col in specs:
-        rng = np.random.default_rng(hash(name) % 10000)
+    for name, n, n_num, cat_col, bin_col, seed in specs:
+        rng = np.random.default_rng(seed)
         data = {f"num_{i}": np.round(rng.normal(0, 1, size=n), 3) for i in range(n_num)}
         data[cat_col] = rng.choice(["x", "y", "z"], size=n)
         if bin_col:
             data[bin_col] = rng.choice(["no", "yes"], size=n)
         real_df = pd.DataFrame(data)
         synth_df = real_df.sample(n=n, replace=True, random_state=9).reset_index(drop=True)
-        synth_df["num_0"] = np.round(synth_df["num_0"] + rng.normal(0, 0.05, size=n), 3)
+        synth_df["num_0"] = np.round(synth_df["num_0"] + rng.normal(0, 0.05, size=n) + 0.0017, 4)
         sid = _upload_pair(cl, real_df, synth_df, name)["session_id"]
         run = cl.post(
             "/api/audit/run",

@@ -1395,7 +1395,56 @@ def evaluate_local_gaps(
                     interp = f"Reference support ({n_ref}) below inferential threshold ({min_infer_support}); formal inference withheld."
             else:  # tier_a3_inferential
                 # Decision Tree for Joint Outcomes
-                if gap_sig and not tost_sig:
+                # Scientific safeguard: a completely absent reference subgroup (n_synth == 0)
+                # must NEVER receive 'statistically_supported_equivalence', even when p_ref < delta.
+                # Likewise, when a rare subgroup suffers an extreme relative shift (RR <= lower or
+                # RR >= upper), an absolute margin delta larger than p_ref must not certify equivalence.
+                has_extreme_rel_shift = (
+                    raw_rr is not None
+                    and (raw_rr <= relative_ratio_lower or raw_rr >= relative_ratio_upper)
+                )
+                if n_synth == 0 and (tost_sig or gap_sig):
+                    if gap_sig:
+                        status = "statistically_supported_missing"
+                        if tost_sig:
+                            flags.append("equivalence_withheld_zero_synthetic")
+                            interp = (
+                                "Complete absence in synthetic data confirmed statistically under FDR control; "
+                                f"TOST equivalence within ±{equivalence_margin_delta:.3f} is withheld because "
+                                "zero synthetic records were observed."
+                            )
+                        else:
+                            interp = "Complete absence in synthetic data confirmed statistically under FDR control."
+                    else:
+                        status = "descriptively_missing_unconfirmed"
+                        flags.append("equivalence_withheld_zero_synthetic")
+                        interp = (
+                            "Observed 0 synthetic rows; equivalence is withheld despite absolute difference "
+                            f"|Δp| = {abs_diff:.3f} falling inside ±{equivalence_margin_delta:.3f}."
+                        )
+                elif tost_sig and has_extreme_rel_shift:
+                    if gap_sig:
+                        if raw_rr is not None and raw_rr <= relative_ratio_lower:
+                            status = "statistically_supported_underrepresented"
+                            interp = (
+                                f"Significant underrepresentation (RR = {raw_rr:.3f} <= {relative_ratio_lower}); "
+                                f"TOST equivalence within absolute ±{equivalence_margin_delta:.3f} withheld due to severe relative shift."
+                            )
+                        else:
+                            status = "statistically_supported_overrepresented"
+                            interp = (
+                                f"Significant overrepresentation (RR = {raw_rr:.3f} >= {relative_ratio_upper}); "
+                                f"TOST equivalence within absolute ±{equivalence_margin_delta:.3f} withheld due to severe relative shift."
+                            )
+                        flags.append("abs_margin_smaller_than_relative_shift")
+                    else:
+                        status = "descriptive_gap_unconfirmed"
+                        flags.append("equivalence_withheld_extreme_relative_shift")
+                        interp = (
+                            f"Large relative shift (RR = {raw_rr:.3f}); TOST equivalence within absolute "
+                            f"±{equivalence_margin_delta:.3f} withheld because relative divergence is extreme."
+                        )
+                elif gap_sig and not tost_sig:
                     if n_synth == 0:
                         status = "statistically_supported_missing"
                         interp = "Complete absence in synthetic data confirmed statistically under FDR control."
@@ -1412,7 +1461,7 @@ def evaluate_local_gaps(
                     status = "statistically_supported_equivalence"
                     interp = f"Equivalence statistically confirmed within ±{equivalence_margin_delta:.3f} under TOST FDR control."
                 elif gap_sig and tost_sig:
-                    # Conflict Resolution: Detectable but practically negligible difference
+                    # Conflict Resolution: Detectable but practically negligible difference (non-zero, non-extreme RR)
                     status = "statistically_supported_equivalence"
                     flags.append("statistically_detectable_negligible_difference")
                     interp = (
