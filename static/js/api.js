@@ -102,8 +102,44 @@ export const API = {
     return this.postJson("/api/audit/reset");
   },
 
-  uploadDatasets(formData) {
-    return this.postForm("/api/audit/upload", formData);
+  uploadDatasets(formData, onProgress = null) {
+    if (typeof onProgress !== "function") {
+      return this.postForm("/api/audit/upload", formData);
+    }
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/audit/upload", true);
+      xhr.upload.addEventListener("progress", (evt) => {
+        if (evt.lengthComputable && evt.total > 0) {
+          const pct = Math.min(100, Math.round((evt.loaded / evt.total) * 100));
+          onProgress("uploading", pct);
+        }
+      });
+      xhr.upload.addEventListener("load", () => {
+        onProgress("validating", 100);
+      });
+      xhr.addEventListener("load", () => {
+        let resJson = null;
+        try {
+          resJson = JSON.parse(xhr.responseText || "{}");
+        } catch (jsonErr) {
+          if (xhr.status < 200 || xhr.status >= 300) {
+            reject(new Error(_nonJsonErrorMessage(xhr.status)));
+            return;
+          }
+          reject(new Error(`Malformed JSON response from server (${xhr.status}): ${jsonErr.message}`));
+          return;
+        }
+        if (xhr.status < 200 || xhr.status >= 300 || (resJson && resJson.error)) {
+          reject(new Error(resJson?.message || `HTTP error ${xhr.status}`));
+          return;
+        }
+        resolve(resJson);
+      });
+      xhr.addEventListener("error", () => reject(new Error("Network error while uploading datasets.")));
+      xhr.addEventListener("abort", () => reject(new Error("Upload canceled.")));
+      xhr.send(formData);
+    });
   },
 
   runAudit(config) {

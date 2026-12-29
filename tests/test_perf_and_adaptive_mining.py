@@ -291,3 +291,27 @@ def test_persist_audit_session_skips_redundant_harmonized_csvs(tmp_path, monkeyp
         assert not stale.exists()
     finally:
         services._AUDIT_SESSIONS.pop(sid, None)
+
+
+def test_single_pass_profile_and_flexible_csv_reload_parity(tmp_path):
+    from authenticity_gap.data_preparation import detect_sentinel_missing_values, profile_dataset
+
+    df = pd.DataFrame({
+        "cat": [" ? ", "ok", "UNKNOWN", "n/a", "ok", None],
+        "num": [1, 2, 3, 4, 5, 6],
+        "note": ["a,b", "c", "d", "e", "f", "g"],
+    })
+    prof = profile_dataset(df)
+    hi, amb = detect_sentinel_missing_values(df)
+    assert prof.suspected_sentinel_missing_counts == hi
+    assert prof.ambiguous_sentinel_counts == amb
+    assert prof.literal_unknown_counts["cat"] == 1
+    assert prof.categorical_cardinality["cat"] == 4
+
+    # Verify _read_csv_flexible reads comma, semicolon, and tab CSVs without collapsing to 1 column
+    for name, sep in (("comma.csv", ","), ("semi.csv", ";"), ("tab.csv", "\t")):
+        p = tmp_path / name
+        df.to_csv(p, sep=sep, index=False)
+        reloaded = services._read_csv_flexible(str(p))
+        assert reloaded is not None and reloaded.shape == df.shape
+        assert list(reloaded.columns) == list(df.columns)

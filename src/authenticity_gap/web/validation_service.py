@@ -978,8 +978,16 @@ def _evaluate_exact_record_overlap(
         _mix = np.uint64(0x9E3779B97F4A7C15)
         with np.errstate(over="ignore"):
             for col in common_cols:
-                r_col_h = pd.util.hash_pandas_object(real_df[col].astype(str), index=False).to_numpy(dtype=np.uint64)
-                s_col_h = pd.util.hash_pandas_object(synth_df[col].astype(str), index=False).to_numpy(dtype=np.uint64)
+                r_s = real_df[col]
+                s_s = synth_df[col]
+                # Hash directly when dtypes match and are non-float (skips ~1.5s astype(str) copies);
+                # exact .astype(str) tuple confirmation still verifies every hash-matched candidate row.
+                if r_s.dtype == s_s.dtype and not pd.api.types.is_float_dtype(r_s):
+                    r_col_h = pd.util.hash_pandas_object(r_s, index=False).to_numpy(dtype=np.uint64)
+                    s_col_h = pd.util.hash_pandas_object(s_s, index=False).to_numpy(dtype=np.uint64)
+                else:
+                    r_col_h = pd.util.hash_pandas_object(r_s.astype(str), index=False).to_numpy(dtype=np.uint64)
+                    s_col_h = pd.util.hash_pandas_object(s_s.astype(str), index=False).to_numpy(dtype=np.uint64)
                 real_hashes = (real_hashes * _mix) ^ r_col_h
                 synth_hashes = (synth_hashes * _mix) ^ s_col_h
         real_hash_set = set(real_hashes.tolist())

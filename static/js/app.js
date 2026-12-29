@@ -5,7 +5,7 @@
  * and comprehensive scientific audit exploration.
  */
 
-import { API } from "./api.js?v=20261229e";
+import { API } from "./api.js?v=20261229f";
 import { State } from "./state.js";
 import { renderLocalGapsTable, openDrawer, closeDrawer, formatPValue } from "./components.js";
 import { initGfiRedesign, refreshGfiRedesign } from "./gfi-enhancements.js";
@@ -1136,12 +1136,20 @@ async function handleInspectDatasets(isPathB = false) {
   }
 
   spinner?.classList.remove("hidden");
-  if (btnLabel) btnLabel.textContent = "Validating…";
+  if (btnLabel) btnLabel.textContent = "Uploading…";
   if (btnInspect) btnInspect.disabled = true;
-  updateStep2Readiness("loading", "Uploading & validating datasets…");
+  updateStep2Readiness("loading", "1/2 Uploading datasets to server…");
 
   try {
-    const ingestRes = await API.uploadDatasets(formData);
+    const ingestRes = await API.uploadDatasets(formData, (phase, pct) => {
+      if (phase === "uploading") {
+        if (btnLabel) btnLabel.textContent = `Uploading ${pct}%`;
+        updateStep2Readiness("loading", `1/2 Uploading datasets (${pct}%)…`);
+      } else if (phase === "validating") {
+        if (btnLabel) btnLabel.textContent = "Validating…";
+        updateStep2Readiness("loading", "2/2 Parsing, profiling & validating schema compatibility…");
+      }
+    });
     if (!ingestRes || typeof ingestRes !== "object") {
       throw new Error("Server returned an empty or invalid inspection response.");
     }

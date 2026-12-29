@@ -1019,11 +1019,35 @@ def get_audit_sessions_list() -> List[Dict[str, Any]]:
 
 
 def _read_csv_flexible(path_str: str) -> Optional[pd.DataFrame]:
+    p = Path(path_str)
+    if not p.exists():
+        return None
     try:
-        return pd.read_csv(path_str, sep=";")
+        # Peek header line to pick the actual delimiter (handles both legacy ';' persisted
+        # CSVs and fast-path raw uploaded ',' / ';' / '\t' CSVs without misparsing into 1 col).
+        with open(p, "rb") as f:
+            head_bytes = f.read(65536)
+        head_text = head_bytes.decode("utf-8", errors="ignore").splitlines()
+        header = head_text[0] if head_text else ""
+        n_semi = header.count(";")
+        n_comma = header.count(",")
+        n_tab = header.count("\t")
+        if n_semi >= n_comma and n_semi >= n_tab and n_semi > 0:
+            sep = ";"
+        elif n_tab > n_comma and n_tab > n_semi:
+            sep = "\t"
+        else:
+            sep = ","
+        try:
+            df = pd.read_csv(p, sep=sep)
+        except UnicodeDecodeError:
+            df = pd.read_csv(p, sep=sep, encoding="latin-1")
+        if df.shape[1] == 1 and (n_comma > 0 or n_semi > 0 or n_tab > 0):
+            return parse_uploaded_file(p.read_bytes(), p.name)
+        return df
     except Exception:
         try:
-            return pd.read_csv(path_str)
+            return parse_uploaded_file(p.read_bytes(), p.name)
         except Exception:
             return None
 
@@ -1338,17 +1362,14 @@ def create_and_ingest_custom_audit(
         )
 
     real_df = parse_uploaded_file(real_file_bytes, real_filename, delimiter=real_delimiter)
-    del real_file_bytes
     synth_df = parse_uploaded_file(synth_file_bytes, synth_filename, delimiter=synth_delimiter)
-    del synth_file_bytes
     import gc
-    gc.collect()
 
     # Estimated in-memory DataFrame RAM admission guard (prevents Free Tier 512 MB OOM 502 crashes)
     est_ram_bytes = _estimate_df_ram_bytes(real_df) + _estimate_df_ram_bytes(synth_df)
     max_ram_bytes = get_max_estimated_ram_bytes()
     if est_ram_bytes > max_ram_bytes:
-        del real_df, synth_df
+        del real_df, synth_df, real_file_bytes, synth_file_bytes
         gc.collect()
         raise ValueError(
             f"Estimated dataset memory ({est_ram_bytes / (1024*1024):.1f} MB) exceeds the server safety limit "
@@ -1358,6 +1379,21 @@ def create_and_ingest_custom_audit(
     session_id = f"custom_{uuid.uuid4().hex[:10]}"
     name = audit_name.strip() or f"Audit: {Path(real_filename).stem} vs {Path(synth_filename).stem}"
     assigned_domain = (domain or "").strip() or "General"
+
+    # Fast-path persistence: write original raw CSV bytes directly (~0.02s vs ~3.5s df.to_csv)
+    # when the upload is already CSV and uses a standard delimiter auto-detected by _read_csv_flexible.
+    _sess_dir_fast = _resolve_session_dir(session_id)
+    if _sess_dir_fast is not None:
+        try:
+            _sess_dir_fast.mkdir(parents=True, exist_ok=True)
+            if real_filename.lower().endswith(".csv") and (real_delimiter in (None, "", ",", ";", "\t")):
+                (_sess_dir_fast / "real.csv").write_bytes(real_file_bytes)
+            if synth_filename.lower().endswith(".csv") and (synth_delimiter in (None, "", ",", ";", "\t")):
+                (_sess_dir_fast / "synth.csv").write_bytes(synth_file_bytes)
+        except OSError:
+            pass
+    del real_file_bytes, synth_file_bytes
+    gc.collect()
 
     # Structural profiling
     real_profile = profile_dataset(real_df)

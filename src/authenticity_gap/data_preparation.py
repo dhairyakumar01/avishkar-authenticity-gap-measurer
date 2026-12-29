@@ -67,6 +67,7 @@ def detect_sentinel_missing_values(
     df: pd.DataFrame,
     high_conf_tokens: tuple = HIGH_CONFIDENCE_SENTINELS,
     ambiguous_tokens: tuple = AMBIGUOUS_SENTINELS,
+    _precomputed_vcs: Optional[Dict[str, pd.Series]] = None,
 ) -> tuple[Dict[str, Dict[str, int]], Dict[str, Dict[str, int]]]:
     """Non-destructively detect textual missing-value sentinel markers in string/categorical columns.
 
@@ -88,18 +89,24 @@ def detect_sentinel_missing_values(
             or pd.api.types.is_string_dtype(series)
         ):
             continue
-        non_null = series.dropna().astype(str).str.strip()
-        if non_null.empty:
+        # Compute value counts on raw series FIRST (or reuse precomputed counts from profile_dataset)
+        # so .strip()/.lower() only run on unique keys rather than every row.
+        col_name = str(col)
+        if _precomputed_vcs is not None and col_name in _precomputed_vcs:
+            vc_raw = _precomputed_vcs[col_name]
+        else:
+            vc_raw = series.value_counts(dropna=True)
+        if vc_raw.empty:
             continue
-        vc = non_null.value_counts()
         col_high: Dict[str, int] = {}
         col_ambig: Dict[str, int] = {}
-        for val, cnt in vc.items():
-            low = str(val).lower()
+        for val, cnt in vc_raw.items():
+            stripped = str(val).strip()
+            low = stripped.lower()
             if low in high_conf_set:
-                col_high[str(val)] = int(col_high.get(str(val), 0) + int(cnt))
+                col_high[stripped] = int(col_high.get(stripped, 0) + int(cnt))
             elif low in ambig_set:
-                col_ambig[str(val)] = int(col_ambig.get(str(val), 0) + int(cnt))
+                col_ambig[stripped] = int(col_ambig.get(stripped, 0) + int(cnt))
         if col_high:
             high_out[str(col)] = col_high
         if col_ambig:
@@ -255,30 +262,46 @@ def profile_dataset(
         else:
             categorical_columns.append(str(col))
 
-    categorical_cardinality: Dict[str, int] = {}
-    for i, col in enumerate(df.columns):
-        if str(col) in categorical_columns:
-            series = df.iloc[:, i]
-            categorical_cardinality[str(col)] = int(series.nunique(dropna=True))
-
+    # Single pass per categorical/string column: compute value_counts ONCE and reuse
+    # for cardinality, literal 'unknown' count, and detect_sentinel_missing_values().
     normalized_unknown = unknown_token.strip().lower()
+    categorical_cardinality: Dict[str, int] = {}
     literal_unknown_counts: Dict[str, int] = {}
+    precomputed_str_vcs: Dict[str, pd.Series] = {}
+    cat_col_set = set(categorical_columns)
 
     for i, col in enumerate(df.columns):
+        col_name = str(col)
         series = df.iloc[:, i]
-        # Check columns with object, categorical, or string types
-        if (
-            pd.api.types.is_object_dtype(series)
-            or isinstance(series.dtype, pd.CategoricalDtype)
-            or pd.api.types.is_string_dtype(series)
-        ):
-            non_null = series.dropna().astype(str).str.strip().str.lower()
-            count = int((non_null == normalized_unknown).sum())
+        is_cat = col_name in cat_col_set
+        is_str_like = (
+            not pd.api.types.is_bool_dtype(series)
+            and not pd.api.types.is_numeric_dtype(series)
+            and (
+                pd.api.types.is_object_dtype(series)
+                or isinstance(series.dtype, pd.CategoricalDtype)
+                or pd.api.types.is_string_dtype(series)
+            )
+        )
+        if is_cat or is_str_like:
+            vc_raw = series.value_counts(dropna=True)
+            if is_cat:
+                categorical_cardinality[col_name] = int(len(vc_raw))
+            if is_str_like:
+                precomputed_str_vcs[col_name] = vc_raw
+                unk_count = 0
+                for val, cnt in vc_raw.items():
+                    if str(val).strip().lower() == normalized_unknown:
+                        unk_count += int(cnt)
+                literal_unknown_counts[col_name] = unk_count
+            else:
+                literal_unknown_counts[col_name] = 0
         else:
-            count = 0
-        literal_unknown_counts[str(col)] = count
+            literal_unknown_counts[col_name] = 0
 
-    suspected_sentinels, ambiguous_sentinels = detect_sentinel_missing_values(df)
+    suspected_sentinels, ambiguous_sentinels = detect_sentinel_missing_values(
+        df, _precomputed_vcs=precomputed_str_vcs
+    )
     total_suspected = sum(sum(v.values()) for v in suspected_sentinels.values())
 
     return DatasetProfile(
