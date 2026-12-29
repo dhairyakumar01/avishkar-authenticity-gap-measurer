@@ -688,9 +688,13 @@ export async function refreshGfiRedesign(sessionId = "benchmark") {
 
 export function initGfiRedesign() {
   document.getElementById("gfiRdBackOverview")?.addEventListener("click", () => {
-    window.switchTab("new-audit");
-    window.goToWorkflowScreen(5);
-    window.refreshResultsOverview?.(State.activeSessionId || _currentSessionId || "benchmark");
+    if (typeof window.goBackToResultsOverview === "function") {
+      window.goBackToResultsOverview();
+    } else {
+      window.switchTab("new-audit");
+      window.goToWorkflowScreen(5);
+      window.refreshResultsOverview?.(State.activeSessionId || _currentSessionId || "benchmark");
+    }
   });
 
   document.querySelectorAll("[data-gfi-open-modal]").forEach((btn) => {

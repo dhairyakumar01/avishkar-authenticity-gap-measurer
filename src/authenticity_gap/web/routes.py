@@ -681,7 +681,12 @@ def controlled_utility():
     session_id = request.args.get("session_id")
     data = services.get_utility_results(session_id)
     if not data:
-        return jsonify({"error": True, "message": "Downstream utility results not found."}), 404
+        meta = services.describe_module_availability(session_id, "utility")
+        return jsonify({
+            "error": True,
+            "message": meta["reason"],
+            **meta,
+        }), 404
     return jsonify(data)
 
 
@@ -804,7 +809,12 @@ def global_fidelity_summary():
     session_id = request.args.get("session_id")
     data = services.get_global_fidelity_summary(session_id)
     if not data:
-        return jsonify({"error": True, "message": "Global fidelity data not available."}), 404
+        meta = services.describe_module_availability(session_id, "global_fidelity")
+        return jsonify({
+            "error": True,
+            "message": meta["reason"],
+            **meta,
+        }), 404
     return jsonify(data)
 
 

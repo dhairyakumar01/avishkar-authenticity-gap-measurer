@@ -16,16 +16,18 @@
   <link rel="stylesheet" href="/static/css/layout.css?v=20261229b">
   <link rel="stylesheet" href="/static/css/components.css?v=20261229b">
   <link rel="stylesheet" href="/static/css/utilities.css?v=20261229b">
-  <link rel="stylesheet" href="/static/css/redesign.css?v=20261229b">
+  <link rel="stylesheet" href="/static/css/redesign.css?v=20261229k">
   <link rel="stylesheet" href="/static/css/workflow-steps.css?v=20261229b">
   <link rel="stylesheet" href="/static/css/gfi-redesign.css?v=20261229b">
-  <link rel="stylesheet" href="/static/css/agq-redesign.css?v=20261229d">
+  <link rel="stylesheet" href="/static/css/agq-redesign.css?v=20261229j">
 
-  <!-- Zero-flash guard: hide analysis modules before first paint on workflow Steps 1–4 -->
+  <!-- Zero-flash guard: hide analysis modules before first paint on Home / workflow Steps 1–4 -->
   <script>
     (function () {
-      var h = (window.location.hash || "").replace("#", "").trim();
-      if (h === "new-audit") {
+      var p = (window.location.pathname || "/").replace(/\/+$/, "") || "/";
+      var h = (window.location.hash || "").replace("#", "").split("?")[0].trim().toLowerCase();
+      var isHomeRoute = ((p === "/" || p === "/home") && (!h || h === "home" || h === "new-audit"));
+      if (isHomeRoute) {
         document.documentElement.classList.add("prepaint-workflow-steps-1-4");
       }
     })();
@@ -71,7 +73,7 @@
         <span>View Results</span>
       </a>
 
-      <a class="nav-item" data-modal="profile" id="navItemProfile" role="button" tabindex="0">
+      <a class="nav-item" data-tab="profile" id="navItemProfile" role="button" tabindex="0">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
           <circle cx="12" cy="7" r="4"></circle>
@@ -137,7 +139,7 @@
       <!-- =====================================================================
            MODULE 1: GLOBAL FIDELITY DASHBOARD
            ===================================================================== -->
-      <section class="tab-panel active" id="panel-global-fidelity">
+      <section class="tab-panel" id="panel-global-fidelity">
         <div class="gfi-rd-ambient" aria-hidden="true">
           <img src="/static/img/hero-waves-bg.jpg" alt="">
         </div>
@@ -565,76 +567,118 @@
           <div class="gfi-layout-heading agq-rd-heading-wrap">
             <span class="gfi-rd-module-pill">Module 3</span>
             <h1 class="gfi-rd-title">Authenticity Gaps</h1>
-            <p class="gfi-rd-subtitle">Where does the synthetic dataset differ from the real data?</p>
+            <p class="gfi-rd-subtitle">Key discrepancies between real and synthetic data</p>
           </div>
 
-          <!-- B. Main Assessment Banner -->
-          <div class="agq6-banner tone-neutral" id="agqConclusionBand" role="status" aria-live="polite">
-            <div class="agq6-banner-main">
-              <div class="agq6-banner-icon" id="agqBannerIcon" aria-hidden="true">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+          <!-- Assessment Banner -->
+          <div class="agq7-banner" id="agqConclusionBand" role="status" aria-live="polite">
+            <div class="agq7-banner-left">
+              <div class="agq7-banner-icon" id="agqBannerIcon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="7" x2="12" y2="13"/><circle cx="12" cy="17.5" r="0.9" fill="currentColor"/></svg>
               </div>
-              <div class="agq6-banner-copy">
-                <h2 class="agq6-banner-headline" id="agqVerdictHeadline">Evaluating authenticity gaps&hellip;</h2>
-                <p class="agq6-banner-sub" id="agqVerdictSub" hidden></p>
+              <div class="agq7-banner-copy">
+                <h2 class="agq7-banner-headline" id="agqVerdictHeadline">Evaluating authenticity gaps&hellip;</h2>
+                <p class="agq7-banner-sub" id="agqVerdictSub"></p>
               </div>
             </div>
-            <div class="agq6-banner-stats" id="agqAssessMeta"></div>
+            <div class="agq7-banner-stats" id="agqAssessMeta"></div>
           </div>
 
-          <!-- C. Discrepancy Overview + D. Key Takeaway -->
-          <section class="agq6-overview-card" aria-label="Discrepancy overview and key takeaway">
-            <div class="agq6-overview-left">
-              <div class="agq6-overview-head">
-                <h2 class="agq6-overview-title">Discrepancy Overview</h2>
-                <p class="agq6-overview-sub">Where the detected differences were found</p>
+          <!-- Middle Two-Column Grid: Where are the gaps? + Key Findings -->
+          <div class="agq7-mid-grid">
+            <!-- Left Card: Donut Chart + Category Legend -->
+            <section class="agq7-card" aria-labelledby="agqWhereTitle">
+              <div class="agq7-card-head">
+                <div>
+                  <h2 class="agq7-card-title" id="agqWhereTitle">Where are the gaps?</h2>
+                  <p class="agq7-card-sub">Types of discrepancies found in this audit</p>
+                </div>
               </div>
-              <div class="agq6-seg-bar" id="agqCategoryBar" role="img" aria-label="Distribution of findings across categories"></div>
-              <div class="agq6-cat-legend" id="agqCategoryMap"></div>
-            </div>
-            <aside class="agq6-takeaway" id="agqTakeawayBox" aria-label="Key takeaway">
-              <div class="agq6-takeaway-head">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V16a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1.3A7 7 0 0 0 12 2z"/></svg>
-                <span>Key Takeaway</span>
+              <div class="agq7-donut-wrap">
+                <div class="agq7-donut-box" id="agqDonutHost" role="img" aria-label="Discrepancies by category"></div>
+                <div class="agq7-legend" id="agqCategoryMap"></div>
               </div>
-              <p class="agq6-takeaway-text" id="agqTakeawayText">Reviewing audit results&hellip;</p>
-            </aside>
-          </section>
+            </section>
 
-          <!-- 3. Priority Findings (Adaptive 1–3 Insight Cards) -->
-          <section class="agq6-priority" aria-labelledby="agqFindingsHeading">
-            <div class="agq6-sec-head">
-              <div>
-                <h2 class="agq6-sec-title" id="agqFindingsHeading">Priority Findings</h2>
-                <p class="agq6-sec-sub">The most important authenticity gaps identified in this audit.</p>
+            <!-- Right Card: Key Findings (3 compact horizontal bar rows) -->
+            <section class="agq7-card" aria-labelledby="agqFindingsHeading">
+              <div class="agq7-card-head agq7-head-row">
+                <h2 class="agq7-card-title" id="agqFindingsHeading">Key Findings</h2>
+                <button type="button" class="agq7-view-all-btn" id="btnAgqViewAll">View All Findings &rarr;</button>
               </div>
-              <button type="button" class="agq6-view-all-btn" id="btnAgqViewAll" hidden>
-                <span>View All Findings</span>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg>
-              </button>
-            </div>
-            <div class="agq6-cards-grid" id="agqTopFindingsList">
-              <div class="agq6-empty">Loading findings&hellip;</div>
-            </div>
-          </section>
+              <div class="agq7-kf-list" id="agqTopFindingsList">
+                <div class="agq7-empty">Loading findings&hellip;</div>
+              </div>
+            </section>
+          </div>
 
-          <!-- 5. Analysis Scope & Reliability (Collapsed Secondary Section) -->
-          <section class="agq6-scope" aria-label="Analysis scope and reliability">
-            <button type="button" class="agq6-scope-toggle" id="btnAgqScopeToggle" aria-expanded="false" aria-controls="agqScopeBody">
-              <span class="agq6-scope-lead">
-                <span class="agq6-scope-icon" aria-hidden="true">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-                </span>
-                <span class="agq6-scope-copy">
-                  <span class="agq6-scope-title">Analysis Scope &amp; Reliability</span>
-                  <span class="agq6-scope-sub">Key notes about analysis scope, uncertainty, and measurement limitations.</span>
-                </span>
-              </span>
-              <svg class="agq6-scope-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
-            </button>
-            <div class="agq6-scope-body" id="agqScopeBody" hidden>
-              <div class="agq6-scope-grid" id="agqScopeGrid"></div>
-              <p class="agq6-scope-note" id="agqScopeNote" hidden></p>
+          <!-- Bottom Card: Detailed Analysis Summary (Readable 2x2 Live Graphs) -->
+          <section class="agq7-summary-card" aria-labelledby="agqSummaryTitle">
+            <h2 class="agq7-card-title agq7-sum-heading" id="agqSummaryTitle">Detailed Analysis Summary</h2>
+            <div class="agq7-sum-grid agq7-sum-grid-2" id="agqSummaryGrid">
+              <div class="agq7-mini-card" data-graph-key="m1">
+                <div class="agq7-mini-top">
+                  <div>
+                    <div class="agq7-mini-title">Statistical Similarity</div>
+                    <p class="agq7-mini-desc" id="agqMiniM1Desc">How closely each feature matches the real reference distribution.</p>
+                  </div>
+                  <span class="agq7-mini-pill is-neutral" id="agqMiniM1Pill">Loading&hellip;</span>
+                </div>
+                <div class="agq7-mini-legend" id="agqMiniM1Legend"></div>
+                <div class="agq7-mini-chart agq7-mini-chart-lg" id="agqMiniM1Chart"></div>
+                <div class="agq7-mini-foot">
+                  <span class="agq7-mini-axis-hint" id="agqMiniM1Hint"></span>
+                  <button type="button" class="agq7-details-btn" data-graph-detail="m1">View Details &rarr;</button>
+                </div>
+              </div>
+
+              <div class="agq7-mini-card" data-graph-key="m2">
+                <div class="agq7-mini-top">
+                  <div>
+                    <div class="agq7-mini-title">Representation</div>
+                    <p class="agq7-mini-desc" id="agqMiniM2Desc">Share of records in the largest real-versus-synthetic subgroup gaps.</p>
+                  </div>
+                  <span class="agq7-mini-pill is-neutral" id="agqMiniM2Pill">Loading&hellip;</span>
+                </div>
+                <div class="agq7-mini-legend" id="agqMiniM2Legend"></div>
+                <div class="agq7-mini-chart agq7-mini-chart-lg" id="agqMiniM2Chart"></div>
+                <div class="agq7-mini-foot">
+                  <span class="agq7-mini-axis-hint" id="agqMiniM2Hint"></span>
+                  <button type="button" class="agq7-details-btn" data-graph-detail="m2">View Details &rarr;</button>
+                </div>
+              </div>
+
+              <div class="agq7-mini-card" data-graph-key="m3">
+                <div class="agq7-mini-top">
+                  <div>
+                    <div class="agq7-mini-title">Authenticity Gaps</div>
+                    <p class="agq7-mini-desc" id="agqMiniM3Desc">Distribution comparison for the leading authenticity discrepancy.</p>
+                  </div>
+                  <span class="agq7-mini-pill is-neutral" id="agqMiniM3Pill">Loading&hellip;</span>
+                </div>
+                <div class="agq7-mini-legend" id="agqMiniM3Legend"></div>
+                <div class="agq7-mini-chart agq7-mini-chart-lg" id="agqMiniM3Chart"></div>
+                <div class="agq7-mini-foot">
+                  <span class="agq7-mini-axis-hint" id="agqMiniM3Hint"></span>
+                  <button type="button" class="agq7-details-btn" data-graph-detail="m3">View Details &rarr;</button>
+                </div>
+              </div>
+
+              <div class="agq7-mini-card" data-graph-key="m4">
+                <div class="agq7-mini-top">
+                  <div>
+                    <div class="agq7-mini-title">Predictive Utility</div>
+                    <p class="agq7-mini-desc" id="agqMiniM4Desc">Real-trained vs. synthetic-trained model scores on held-out real records.</p>
+                  </div>
+                  <span class="agq7-mini-pill is-neutral" id="agqMiniM4Pill">Loading&hellip;</span>
+                </div>
+                <div class="agq7-mini-legend" id="agqMiniM4Legend"></div>
+                <div class="agq7-mini-chart agq7-mini-chart-lg" id="agqMiniM4Chart"></div>
+                <div class="agq7-mini-foot">
+                  <span class="agq7-mini-axis-hint" id="agqMiniM4Hint"></span>
+                  <button type="button" class="agq7-details-btn" data-graph-detail="m4">View Details &rarr;</button>
+                </div>
+              </div>
             </div>
           </section>
         </div>
@@ -642,78 +686,137 @@
 
 
       <!-- =====================================================================
-           MODULE 4: PREDICTIVE PERFORMANCE
+           MODULE 4: PREDICTIVE PERFORMANCE (Faithful Reference Layout)
            ===================================================================== -->
       <section class="tab-panel" id="panel-downstream-utility">
-        <div class="mod4-container m4c-shell">
+        <div class="m4v-ambient" aria-hidden="true">
+          <img src="/static/img/hero-waves-bg.jpg" alt="">
+        </div>
+        <div class="mod4-container m4v-shell">
           <!-- Top Utility Bar -->
-          <div class="lrc-top-bar">
+          <div class="gfi-rd-topbar" style="margin-bottom:0;">
             <button type="button" class="gfi-rd-back-btn" onclick="window.goBackToResultsOverview()">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
               <span>Back to Results Overview</span>
             </button>
-            <div class="lrc-top-actions">
-              <div class="gfi-control-group">
-                <span style="font-size: 0.76rem; color: #64748b; font-weight: 500;">Dataset:</span>
-                <select id="mod4DatasetSelect" onchange="window.switchActiveAuditSession(this.value)">
+            <div class="gfi-rd-topbar-right">
+              <div class="gfi-rd-dataset-chip">
+                <span>Session:</span>
+                <select id="mod4DatasetSelect" onchange="window.switchActiveAuditSession(this.value)" aria-label="Select audit session">
                   <option value="benchmark" selected>Bank Marketing (bank-full)</option>
                 </select>
+              </div>
+              <div class="wf-user-pill" title="Workspace session">
+                <span class="wf-user-avatar">A</span>
+                <span>Workspace</span>
               </div>
             </div>
           </div>
 
           <!-- Module Heading -->
-          <div class="gfi-layout-heading" style="margin-bottom: 4px;">
+          <div class="gfi-layout-heading" style="margin-bottom:0;">
             <span class="gfi-rd-module-pill">Module 4</span>
             <h1 class="gfi-rd-title">Predictive Performance</h1>
-            <p class="gfi-rd-subtitle">Does a model trained on synthetic data retain useful predictive performance on real records?</p>
+            <p class="gfi-rd-subtitle">Does a model trained on synthetic data perform as well as one trained on real data?</p>
           </div>
 
           <div id="mod4FailureBanner" class="mod4-failure-banner"></div>
 
-          <!-- SECTION A & B: Evaluation Status + Main Result -->
-          <div class="m4c-result" id="mod4SummaryBand">
-            <div class="m4c-status-row">
-              <span class="m4c-kicker">Predictive Utility</span>
-              <span class="m4c-status-pill" id="mod4StatusPill">Checking</span>
-              <span class="m4c-target-pill" id="mod4TargetPill" hidden></span>
-            </div>
-            <h2 class="m4c-headline" id="mod4SummaryHeadline">Loading predictive performance&hellip;</h2>
-            <div class="m4c-meta" id="mod4SummaryMeta"></div>
-          </div>
-
-          <!-- SECTION C & D: ONE Primary Metric Comparison + Short Interpretation -->
-          <section class="m4c-compare-card" id="mod4ComparisonSection" aria-labelledby="mod4CompareTitle">
-            <div class="m4c-compare-head">
-              <h2 class="m4c-sec-title" id="mod4CompareTitle">Real-Trained vs. Synthetic-Trained Model</h2>
-              <div class="m4c-legend" aria-hidden="true">
-                <span class="m4c-leg-item"><i class="is-real"></i>Real-trained</span>
-                <span class="m4c-leg-item"><i class="is-synth"></i>Synthetic-trained</span>
+          <!-- 1. Predictive Utility Summary Banner -->
+          <div class="m4v-banner tone-neutral" id="mod4SummaryBand" role="status" aria-live="polite">
+            <div class="m4v-banner-left">
+              <div class="m4v-banner-icon" id="mod4BannerIcon" aria-hidden="true"></div>
+              <div class="m4v-banner-copy">
+                <h2 class="m4v-banner-headline" id="mod4SummaryHeadline">Loading predictive performance&hellip;</h2>
+                <p class="m4v-banner-sub" id="mod4SummarySub"></p>
+                <span class="m4v-hidden-meta" id="mod4StatusPill" hidden></span>
+                <span class="m4v-hidden-meta" id="mod4TargetPill" hidden></span>
+                <div class="m4v-hidden-meta" id="mod4SummaryMeta" hidden></div>
               </div>
             </div>
-            <div class="m4c-bars" id="mod4MetricBars">
-              <div class="m4c-empty">Loading metrics&hellip;</div>
+            <div class="m4v-banner-stats" id="mod4BannerStats"></div>
+          </div>
+
+          <!-- 2. Main Middle Row: Model Performance Comparison + Understanding These Terms -->
+          <div class="m4v-mid-grid" id="mod4ComparisonSection">
+            <section class="m4v-card" aria-labelledby="mod4CompareTitle">
+              <div class="m4v-cmp-head">
+                <div class="m4v-cmp-title-wrap">
+                  <span class="m4v-head-icon" aria-hidden="true">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M5 7h14"/><path d="m7 7-3 7h6L7 7z"/><path d="m17 7-3 7h6l-3-7z"/><path d="M8 21h8"/></svg>
+                  </span>
+                  <div>
+                    <h2 class="m4v-sec-title" id="mod4CompareTitle">Model Performance Comparison</h2>
+                    <p class="m4v-sec-sub" id="mod4CompareSub">Model trained on real data vs. model trained on synthetic data (tested on real-world records)</p>
+                  </div>
+                </div>
+                <div class="m4v-legend" aria-hidden="true">
+                  <span class="m4v-leg-item"><i class="is-real"></i>Real-Trained Model</span>
+                  <span class="m4v-leg-item"><i class="is-synth"></i>Synthetic-Trained Model</span>
+                </div>
+              </div>
+              <div class="m4v-metric-grid" id="mod4MetricBars">
+                <div class="m4c-empty">Loading metrics&hellip;</div>
+              </div>
+            </section>
+
+            <aside class="m4v-terms-card" aria-labelledby="mod4TermsCardHeading">
+              <div class="m4v-terms-head">
+                <span class="m4v-bulb-icon" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V16a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1.3A7 7 0 0 0 12 2z"/></svg>
+                </span>
+                <h2 class="m4v-terms-title" id="mod4TermsCardHeading">Understanding<br>These Terms</h2>
+              </div>
+              <div class="m4v-terms-mini-list" id="mod4TermsMiniList"></div>
+              <button type="button" class="m4v-terms-open-btn" id="btnMod4OpenTerms">View Terminology in Detail &rarr;</button>
+            </aside>
+          </div>
+
+          <!-- 3. Notable Observation Band -->
+          <section class="m4v-obs tone-caution" id="mod4ObservationBand" hidden aria-labelledby="mod4ObsTitle">
+            <div class="m4v-obs-left">
+              <span class="m4v-obs-bars-icon" id="mod4ObsIcon" aria-hidden="true"></span>
+              <div class="m4v-obs-copy">
+                <h3 class="m4v-obs-title" id="mod4ObsTitle">Notable Observation</h3>
+                <p class="m4v-obs-body" id="mod4ShortInterp"></p>
+                <div class="m4v-obs-facts" id="mod4ObsEvidence"></div>
+              </div>
             </div>
-            <p class="m4c-interp" id="mod4ShortInterp" hidden></p>
+            <div class="m4v-obs-right">
+              <span class="m4v-obs-check" id="mod4ObsBadgeIcon" aria-hidden="true"></span>
+              <span class="m4v-obs-takeaway" id="mod4ObsHeadline"></span>
+            </div>
           </section>
 
-          <!-- SECTION E: Compact Subgroup Summary (only shown if subgroup results exist) -->
-          <section class="m4c-sg-summary" id="mod4SubgroupsSection" hidden aria-labelledby="mod4SubgroupHeading">
-            <div class="m4c-sg-head">
+          <!-- 4. Subgroup Performance Card (Donut + Legend + Key Insight) -->
+          <section class="m4v-card m4v-sg-card" id="mod4SubgroupsSection" hidden aria-labelledby="mod4SubgroupHeading">
+            <div class="m4v-sg-head">
+              <span class="m4v-head-icon" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7 0a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM3 19a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v1H3v-1zm13.5-4.5c2.5 0 4.5 2 4.5 4.5v1h-4.5v-1c0-1.6-.6-3.1-1.6-4.2.5-.2 1-.3 1.6-.3z"/></svg>
+              </span>
               <div>
-                <h2 class="m4c-sec-title" id="mod4SubgroupHeading">Subgroup Performance</h2>
-                <p class="m4c-sg-line" id="mod4SubgroupSummaryLine"></p>
+                <h2 class="m4v-sec-title" id="mod4SubgroupHeading">Subgroup Performance</h2>
+                <p class="m4v-sec-sub">Performance consistency across different real-world groups</p>
               </div>
-              <button type="button" class="agq5-link-btn" id="btnMod4ViewAllGroups">View subgroup details &rarr;</button>
             </div>
-            <div class="m4c-sg-compact-list" id="mod4CompactGroupsList"></div>
+            <div class="m4v-sg-body">
+              <div class="m4v-sg-donut-zone">
+                <div class="m4v-donut-box" id="mod4SgDonutHost" role="img" aria-label="Subgroup performance breakdown"></div>
+                <div class="m4v-sg-legend" id="mod4SgLegend"></div>
+              </div>
+              <div class="m4v-insight-box" id="mod4KeyInsightBox">
+                <div class="m4v-insight-left">
+                  <span class="m4v-insight-icon" id="mod4InsightIcon" aria-hidden="true"></span>
+                  <div>
+                    <div class="m4v-insight-title">Key Insight</div>
+                    <p class="m4v-insight-text" id="mod4SubgroupSummaryLine"></p>
+                  </div>
+                </div>
+                <button type="button" class="m4v-insight-btn" id="btnMod4ViewAllGroups">View Details &rarr;</button>
+              </div>
+            </div>
+            <div id="mod4CompactGroupsList" hidden></div>
           </section>
-
-          <!-- Quiet Secondary Actions -->
-          <div class="m4c-footer">
-            <button type="button" class="m4-ghost-link" id="btnMod4OpenMethodology">Methodology &amp; Reproducibility</button>
-            <button type="button" class="m4-ghost-link" id="btnMod4OpenAdvanced" hidden>Advanced Analysis</button>
-          </div>
         </div>
       </section>
 
@@ -804,7 +907,7 @@
       <!-- =====================================================================
            PRIMARY SECTION 1: NEW AUDIT WORKSPACE (Step 1 & Step 2 Wizard)
            ===================================================================== -->
-      <section class="tab-panel" id="panel-new-audit" data-active-screen="1">
+      <section class="tab-panel active" id="panel-new-audit" data-active-screen="1">
         <div class="wf-shell-inner">
           <!-- Ambient Editorial Artwork Backdrop -->
           <div class="wf-ambient-bg" aria-hidden="true">
@@ -2051,6 +2154,51 @@
       </section>
 
       <!-- =====================================================================
+           USER PROFILE & PROJECT AUDIT HISTORY
+           ===================================================================== -->
+      <section class="tab-panel" id="panel-profile">
+        <div class="prof-ambient" aria-hidden="true">
+          <img src="/static/img/hero-waves-bg.jpg" alt="">
+        </div>
+        <div class="prof-shell">
+          <div class="gfi-layout-heading prof-heading">
+            <span class="gfi-rd-module-pill">Profile</span>
+            <h1 class="gfi-rd-title">Profile &amp; Audit History</h1>
+            <p class="gfi-rd-subtitle">Access your previous audit projects and reopen saved results directly.</p>
+          </div>
+
+          <!-- Local Workspace Identity Strip (no fake auth or mock name) -->
+          <div class="prof-identity-card">
+            <div class="prof-id-left">
+              <div class="prof-avatar" aria-hidden="true">W</div>
+              <div class="prof-id-copy">
+                <div class="prof-id-name">Local Workspace</div>
+                <div class="prof-id-meta">Sessions are stored locally in this application instance (not synchronized across devices).</div>
+              </div>
+            </div>
+            <div class="prof-id-count" id="profileProjectCount">&mdash;</div>
+          </div>
+
+          <!-- Inline error / unavailable banner (never silently redirects) -->
+          <div class="prof-alert" id="profileAlertBanner" role="alert" hidden></div>
+
+          <!-- Saved Projects List -->
+          <section class="prof-list-card" aria-labelledby="profileProjectsHeading">
+            <div class="prof-list-head">
+              <div>
+                <h2 class="prof-list-title" id="profileProjectsHeading">Audit Projects</h2>
+                <p class="prof-list-sub">Ordered by most recent audit date. Select any project to open its View Results page.</p>
+              </div>
+              <button type="button" class="prof-refresh-btn" id="btnProfileRefresh" title="Refresh saved audit list">Refresh</button>
+            </div>
+            <div class="prof-projects" id="profileProjectsList">
+              <div class="prof-state-box">Loading saved audit projects&hellip;</div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- =====================================================================
            PRIMARY SECTION 2: AUDIT HISTORY & SAVED RESULTS
            ===================================================================== -->
       <section class="tab-panel" id="panel-history">
@@ -2695,6 +2843,22 @@
   </div>
 
   <!-- =========================================================================
+       Module 3: Detailed Analysis Summary Graph Details Modal
+       ========================================================================= -->
+  <div class="agq3-drawer-backdrop" id="agqGraphDetailBackdrop" style="display: none; justify-content: center; align-items: center; padding: 24px;" role="dialog" aria-modal="true" aria-labelledby="agqGraphDetailTitle">
+    <div class="agq7-gd-dialog">
+      <div class="agq3-drawer-head">
+        <div>
+          <div class="agq3-drawer-eyebrow" id="agqGraphDetailEyebrow">Module 3 &middot; Graph Details</div>
+          <h2 class="agq3-drawer-title" id="agqGraphDetailTitle">Graph Details</h2>
+        </div>
+        <button class="hf-modal-close" id="agqGraphDetailClose" type="button" aria-label="Close graph details">&times;</button>
+      </div>
+      <div class="agq7-gd-body" id="agqGraphDetailBody"></div>
+    </div>
+  </div>
+
+  <!-- =========================================================================
        Module 3: Secondary "View All Findings" Modal
        ========================================================================= -->
   <div class="agq3-drawer-backdrop" id="agqAllFindingsBackdrop" style="display: none; justify-content: center; align-items: center; padding: 24px;" role="dialog" aria-modal="true" aria-labelledby="agqAllFindingsTitle">
@@ -2823,6 +2987,25 @@
   </div>
 
   <!-- =========================================================================
+       Module 4: Metric Terminology & Current Result Modal
+       ========================================================================= -->
+  <div class="agq3-drawer-backdrop" id="mod4TermsModalBackdrop" style="display: none; justify-content: center; align-items: center; padding: 24px;" role="dialog" aria-modal="true" aria-labelledby="mod4TermsTitle">
+    <div class="m4c-terms-dialog">
+      <div class="agq3-drawer-head">
+        <div>
+          <div class="agq3-drawer-eyebrow" id="mod4TermsEyebrow">Module 4 &middot; Metric Guide</div>
+          <h2 class="agq3-drawer-title" id="mod4TermsTitle">Metric Terminology &amp; Current Results</h2>
+        </div>
+        <button class="hf-modal-close" id="mod4TermsClose" type="button" aria-label="Close terminology guide">&times;</button>
+      </div>
+      <div class="m4c-terms-body">
+        <p class="m4c-terms-intro" id="mod4TermsIntro">Each metric below is linked directly to this audit&rsquo;s current held-out real evaluation.</p>
+        <div class="m4c-terms-list" id="mod4TermsList"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================================
        Module 4: Secondary Methodology & Reproducibility Modal
        ========================================================================= -->
   <div class="agq3-drawer-backdrop" id="mod4MethodModalBackdrop" style="display: none; justify-content: center; align-items: center; padding: 24px;" role="dialog" aria-modal="true" aria-labelledby="mod4MethodTitle">
@@ -2944,6 +3127,6 @@
   </div>
 
   <!-- Main ES6 Application Orchestration -->
-  <script type="module" src="/static/js/app.js?v=20261229d"></script>
+  <script type="module" src="/static/js/app.js?v=20261229p"></script>
 </body>
 </html>

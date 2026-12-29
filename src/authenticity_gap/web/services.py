@@ -3045,12 +3045,164 @@ def get_controlled_knockouts(session_id: Optional[str] = None) -> Optional[Dict[
     }
 
 
-def get_utility_results(session_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """Return predictive utility evaluation benchmark or custom data."""
+def _sanitize_user_reason(raw: Any, fallback: str) -> str:
+    """Return a concise, plain-language reason without leaking tracebacks or internal codes."""
+    if not raw:
+        return fallback
+    txt = str(raw).strip()
+    if not txt:
+        return fallback
+    low = txt.lower()
+    if any(tok in low for tok in ("traceback", "file \"", "keyerror", "valueerror", "typeerror", "attributeerror", "indexerror", "runtimeerror", "exception")):
+        return fallback
+    if len(txt) > 220:
+        txt = txt[:217].rstrip() + "..."
+    return txt
+
+
+def describe_module_availability(session_id: Optional[str], module_key: str) -> Dict[str, Any]:
+    """Inspect actual session state and return a structured, truthful reason when results are unavailable."""
     session = get_session(session_id)
     if not session:
-        return {"has_active_audit": False, "status": "empty"}
-    return session.get("utility_results")
+        return {
+            "status": "unavailable",
+            "status_label": "Session Unavailable",
+            "reason_code": "session_not_found",
+            "reason": "The requested audit session could not be found or is no longer loaded.",
+            "required_action": "Select an available audit project from Profile or start a new audit.",
+        }
+
+    lifecycle = str(session.get("lifecycle_state") or session.get("status") or "").upper()
+    has_real = session.get("real_df") is not None or session.get("harmonized_real_df") is not None
+    has_synth = session.get("synth_df") is not None or session.get("harmonized_synth_df") is not None
+    has_primary = session.get("primary_report") is not None
+
+    if not has_real or not has_synth:
+        return {
+            "status": "unavailable",
+            "status_label": "Missing Required Dataset",
+            "reason_code": "missing_datasets",
+            "reason": "The reference or synthetic dataset required for this analysis is not available in this session.",
+            "required_action": "Upload both the reference and synthetic datasets before running the audit.",
+        }
+
+    if module_key == "utility":
+        ur = session.get("utility_results")
+        if isinstance(ur, dict) and ur:
+            raw_st = str(ur.get("status") or "").lower()
+            raw_reason = ur.get("reason") or ur.get("message") or ur.get("error_message")
+            if raw_st in ("failed", "error"):
+                return {
+                    "status": raw_st,
+                    "status_label": "Evaluation Failed",
+                    "reason_code": ur.get("reason_code") or "evaluation_failed",
+                    "reason": _sanitize_user_reason(raw_reason, "Predictive evaluation could not be completed due to a processing error."),
+                    "required_action": "Review dataset column types and class balance, then re-run the audit.",
+                }
+            if raw_st == "skipped":
+                return {
+                    "status": "skipped",
+                    "status_label": "Evaluation Skipped",
+                    "reason_code": ur.get("reason_code") or "evaluation_skipped",
+                    "reason": _sanitize_user_reason(raw_reason, "Predictive evaluation was skipped for this audit configuration."),
+                    "required_action": None,
+                }
+            if raw_st == "ineligible":
+                return {
+                    "status": "ineligible",
+                    "status_label": "Target Ineligible",
+                    "reason_code": ur.get("reason_code") or "target_ineligible",
+                    "reason": _sanitize_user_reason(raw_reason, "The selected outcome variable did not meet the requirements for predictive evaluation."),
+                    "required_action": "Provide a dataset with a valid supervised outcome variable containing at least two distinct values.",
+                }
+            if raw_st in ("unavailable", "not_available"):
+                return {
+                    "status": "unavailable",
+                    "status_label": "Unavailable",
+                    "reason_code": ur.get("reason_code") or "no_eligible_target",
+                    "reason": _sanitize_user_reason(raw_reason, "No eligible supervised target variable was identified in this dataset."),
+                    "required_action": "Include a meaningful outcome column with usable predictive features if predictive evaluation is needed.",
+                }
+        if not has_primary and lifecycle in ("CREATED", "UPLOADED", "VALIDATED", "PENDING", ""):
+            return {
+                "status": "not_executed",
+                "status_label": "Evaluation Not Performed",
+                "reason_code": "audit_not_executed",
+                "reason": "The audit has not been executed yet for this dataset pair, so predictive performance has not been computed.",
+                "required_action": "Run the audit from the workflow to generate predictive utility results.",
+            }
+        if lifecycle in ("FAILED", "ERROR"):
+            return {
+                "status": "failed",
+                "status_label": "Prerequisite Failed",
+                "reason_code": "prerequisite_failed",
+                "reason": "Predictive evaluation was not produced because the audit failed before this step completed.",
+                "required_action": "Review the audit validation results and re-run the analysis.",
+            }
+        return {
+            "status": "unavailable",
+            "status_label": "Results Not Generated",
+            "reason_code": "results_not_generated",
+            "reason": "No predictive utility results were recorded for this audit session.",
+            "required_action": "Re-run the audit to compute predictive performance when an eligible target is present.",
+        }
+
+    if module_key in ("global_fidelity", "local_coverage", "authenticity_gap"):
+        if lifecycle in ("FAILED", "ERROR"):
+            return {
+                "status": "failed",
+                "status_label": "Evaluation Failed",
+                "reason_code": "prerequisite_failed",
+                "reason": "This analysis could not complete because the audit encountered an error.",
+                "required_action": "Check dataset validation messages and re-run the audit.",
+            }
+        if not has_primary and lifecycle in ("CREATED", "UPLOADED", "VALIDATED", "PENDING", ""):
+            return {
+                "status": "not_executed",
+                "status_label": "Evaluation Not Performed",
+                "reason_code": "audit_not_executed",
+                "reason": "Audit evaluation has not been executed yet for this dataset pair.",
+                "required_action": "Run the audit from the workflow to generate results.",
+            }
+        return {
+            "status": "unavailable",
+            "status_label": "Results Not Generated",
+            "reason_code": "results_not_generated",
+            "reason": "No saved results were found for this analysis in the current session.",
+            "required_action": "Re-run the audit to populate this section.",
+        }
+
+    return {
+        "status": "unavailable",
+        "status_label": "Unavailable",
+        "reason_code": "results_not_generated",
+        "reason": "Results for this section are not currently available for this session.",
+        "required_action": None,
+    }
+
+
+def get_utility_results(session_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Return predictive utility evaluation benchmark or custom data with structured availability metadata."""
+    session = get_session(session_id)
+    if not session:
+        return {"has_active_audit": False, "status": "empty", **describe_module_availability(session_id, "utility")}
+    ur = session.get("utility_results")
+    if isinstance(ur, dict) and ur:
+        raw_st = str(ur.get("status") or "").lower()
+        if raw_st in ("unavailable", "ineligible", "skipped", "failed", "error", "not_available"):
+            enriched = dict(ur)
+            meta = describe_module_availability(session_id, "utility")
+            enriched.setdefault("status_label", meta["status_label"])
+            enriched.setdefault("reason_code", meta["reason_code"])
+            enriched["reason"] = meta["reason"]
+            if "message" in enriched:
+                enriched["message"] = meta["reason"]
+            if "error_message" in enriched:
+                enriched["error_message"] = meta["reason"]
+            if meta.get("required_action") is not None:
+                enriched.setdefault("required_action", meta["required_action"])
+            return enriched
+    return ur
 
 
 def get_global_fidelity_summary(session_id: Optional[str] = None) -> Optional[Dict[str, Any]]:

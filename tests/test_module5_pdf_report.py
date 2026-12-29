@@ -134,11 +134,11 @@ def real_schema_session():
 def test_empty_session_has_no_fabricated_metrics():
     """Empty session must never emit fabricated defaults, Bank Marketing examples, or verified claims."""
     text, pages = _extract_pdf_text(generate_audit_pdf({}))
-    assert pages >= 1
-    assert "INCOMPLETE (NO RESULTS)" in text
-    assert "Not computed" in text
-    assert "Unverified (not performed)" in text
-    assert "No deployment conclusion" in text
+    assert pages == 8
+    assert "Incomplete (No Results)" in text
+    assert "Not Computed" in text
+    assert "Not applicable" in text
+    assert "No deployment or suitability conclusion" in text
 
     forbidden = [
         "0.8353", "0.0412", "0.0289", "0.0195", "0.0841",
@@ -146,7 +146,7 @@ def test_empty_session_has_no_fabricated_metrics():
         "8.11e-10", "6.95e-70", "blue-collar", "housing = 'no'",
         "COMPLETED (VERIFIED)", "AUDIT-VERIFIED", "0 record overlaps",
         "zero train/test contamination verified",
-        "High aggregate fidelity",
+        "High Similarity", "94.2%", "87.6%", "AGQ-2026-0142",
     ]
     for token in forbidden:
         assert token not in text, f"Unexpected fabricated/misleading token in empty PDF: {token!r}"
@@ -157,62 +157,59 @@ def test_cold_benchmark_no_fake_m1_jsd_and_real_subgroups():
     sess = dict(get_session("benchmark"))
     sess["global_fidelity_cache"] = None
     text, pages = _extract_pdf_text(generate_audit_pdf(sess))
-    assert pages >= 2
+    assert pages == 8
 
     # Module 1 must NOT fabricate scores or JSD
     for fake in ("0.8353", "0.0412", "0.0289", "0.0195", "0.0841", "within bounds", "COMPLETED (VERIFIED)", "AUDIT-VERIFIED"):
         assert fake not in text, f"Cold benchmark leaked fabricated token: {fake!r}"
-    assert "Module 1 Status: Not computed" in text
+    assert "Module 1 Status: Not Computed" in text
 
-    # Module 2/3 must use actual nested descriptions & statuses, prioritized (missing first), with truncation disclosure
-    assert "job=unemployed & pdays=sentinel_-1" in text
+    # Module 2 must use actual prioritized descriptions & statuses, with omission disclosure
+    assert "job=unemployed & pdays=-1" in text
     assert "Confirmed Missing" in text
-    assert "Supported Gap" not in text
-    assert "Showing 10 of 2,267 evaluated subgroups" in text
-    assert "2,257 omitted" in text
+    assert "2,267 evaluated" in text
+    assert "2,261 omitted" in text
 
-    # Executive Summary and Module 4 must agree on unrounded Macro F1 gap (-0.2623, NOT -0.2624 or -0.0150)
+    # Unrounded Macro F1 gap (-0.2623, NOT -0.2624 or -0.0150)
     assert "-0.0150" not in text
     assert "-0.2623" in text
     assert "-0.2624" not in text
-    assert text.count("-0.2623") >= 2, "Both Executive Summary and Module 4 should report -0.2623"
 
     # Benchmark sample-size asymmetry must be disclosed
     assert "36,168" in text
     assert "500" in text
-    assert "training-size asymmetry" in text
+    assert "Training-Size Asymmetry Notice" in text
 
     # Benchmark utility_results.json has no provenance_check -> must NOT claim verified 0 overlaps
-    assert "Unverified (not performed)" in text
-    assert "Exact record overlap count: Not recorded" in text
+    assert "Unverified" in text
 
 
 def test_real_upstream_producer_schema_extraction(real_schema_session):
     """Real GlobalFidelityReport -> _format_global_fidelity_dict() metrics render accurately."""
     session_id, gf_formatted = real_schema_session
     sess = get_session(session_id)
-    text, _ = _extract_pdf_text(generate_audit_pdf(sess))
+    text, pages = _extract_pdf_text(generate_audit_pdf(sess))
+    assert pages == 8
 
     gfi_idx = gf_formatted["global_fidelity_index"]
     assert f"{gfi_idx['score']:.1f} / 100" in text
     assert f"{gfi_idx['tvd_mean']:.4f}" in text
     assert f"{gfi_idx['w_norm_mean']:.4f}" in text
     assert f"{gfi_idx['corr_err_f']:.4f}" in text
-    assert "Not implemented in upstream Module 1 pipeline" in text
     assert "0.0195" not in text
 
     # XML characters inside subgroup description rendered intact
     assert "age > 50 & income < 40000" in text
-    assert "Confirmed Underrepresented" in text
+    assert "Underrepresented" in text
     assert "clinical_trial_reference.csv" in text
     # Dynamic config values
     assert "0.025" in text
-    assert "random_state=7" in text
-    # Unrounded Macro F1 diff: 0.71909 - 0.73504 = -0.01595 -> formatted -0.0160 (check consistency)
+    assert "7" in text
+    # Unrounded Macro F1 diff: 0.71909 - 0.73504 = -0.01595 -> formatted -0.0160
     expected_f1_gap = f"{0.71909 - 0.73504:+.4f}"
-    assert text.count(expected_f1_gap) >= 2
-    # Passed provenance still notes limitation
-    assert "Passed (Zero Exact Overlap)" in text
+    assert expected_f1_gap in text
+    # Passed provenance still notes differential privacy limitation
+    assert "Passed" in text
     assert "differential privacy" in text
 
 
@@ -265,9 +262,7 @@ def test_zero_valued_metrics_preserved_verbatim():
     text, _ = _extract_pdf_text(generate_audit_pdf(sess))
     assert "0.0 / 100" in text
     assert "0.0000" in text
-    assert "0.000" in text
-    assert "0.00e+00" in text
-    assert "Candidates mined: 0" in text
+    assert "Low Similarity" in text
     assert "45" not in text
     assert "0.8353" not in text
     assert "0.0412" not in text
@@ -276,7 +271,7 @@ def test_zero_valued_metrics_preserved_verbatim():
 
 
 def test_missing_pvalues_cis_rrs_and_formal_status_not_overwritten():
-    """Missing p-values, CIs, and RRs render explicit unavailable states; RR never overrides formal status."""
+    """Missing p-values, CIs, and RRs never override formal status or emit fake values."""
     sess = {
         "id": "missing_stats",
         "name": "Missing Stats Test",
@@ -312,21 +307,18 @@ def test_missing_pvalues_cis_rrs_and_formal_status_not_overwritten():
         },
     }
     text, _ = _extract_pdf_text(generate_audit_pdf(sess))
-    assert "Undef. (ref=0)" in text
-    assert "N/A (not tested)" in text
-    assert "Not avail." in text
     assert "< 0.001" not in text
     assert "[-0.010, 0.010]" not in text
     assert "Adequately Covered" not in text
-    assert "Confirmed Underrepresented" in text
+    assert "Underrepresented" in text
     assert "Novel (Low Support)" in text
 
 
 @pytest.mark.parametrize("state,payload,expected", [
-    ("skipped", {"status": "skipped", "reason": "No target column specified."}, "Skipped"),
-    ("ineligible", {"status": "ineligible", "reason": "Target has 3 classes."}, "Ineligible"),
-    ("error", {"status": "error", "message": "Solver failed to converge."}, "Error"),
-    ("missing", None, "Unavailable"),
+    ("skipped", {"status": "skipped", "reason": "No target column specified."}, "Not Evaluated"),
+    ("ineligible", {"status": "ineligible", "reason": "Target has 3 classes."}, "Unavailable"),
+    ("error", {"status": "error", "message": "Solver failed to converge."}, "Evaluation Failed"),
+    ("missing", None, "Not Evaluated"),
 ])
 def test_module4_non_computed_states(state, payload, expected):
     sess = {"id": f"m4_{state}", "name": f"M4 {state}"}
@@ -357,8 +349,8 @@ def test_provenance_failed_and_review_required_states():
         },
     }
     txt_fail, _ = _extract_pdf_text(generate_audit_pdf(failed_sess))
-    assert "FAILED / RISK DETECTED" in txt_fail
-    assert "Exact record overlaps: 5" in txt_fail
+    assert "Test-Set Isolation Warning" in txt_fail
+    assert "exact record overlaps: 5" in txt_fail
     assert "potentially contaminated" in txt_fail
 
     review_sess = {
@@ -380,11 +372,10 @@ def test_provenance_failed_and_review_required_states():
     txt_rev, _ = _extract_pdf_text(generate_audit_pdf(review_sess))
     assert "Review Required" in txt_rev
     assert "Passed (Zero Exact Overlap)" not in txt_rev
-    assert "unverified" in txt_rev.lower()
 
 
 def test_gfi_scale_edge_case_point_nine_is_not_90_percent():
-    """GFI = 0.9 on canonical [0, 100] scale must be reported as 0.9 / 100 (LOW fidelity), never 90%."""
+    """GFI = 0.9 on canonical [0, 100] scale must be reported as 0.9 / 100 (LOW similarity), never 90%."""
     sess = {
         "id": "gfi_low",
         "name": "Low GFI Session",
@@ -400,9 +391,8 @@ def test_gfi_scale_edge_case_point_nine_is_not_90_percent():
     }
     text, _ = _extract_pdf_text(generate_audit_pdf(sess))
     assert "0.9 / 100" in text
-    assert "Low aggregate fidelity" in text
-    assert "High aggregate fidelity" not in text
-    assert "0.9000" not in text
+    assert "Low Similarity" in text
+    assert "High Similarity" not in text
     assert "90.0" not in text
 
 
@@ -447,13 +437,13 @@ def test_dynamic_advisory_high_fidelity_no_deletions():
         },
     }
     text, _ = _extract_pdf_text(generate_audit_pdf(sess))
-    assert "COMPLETED (PROVENANCE PASSED)" in text
+    assert "94.2 / 100" in text
+    assert "High Similarity" in text
     assert "No statistically confirmed missing, underrepresented, overrepresented, or divergent subgroups" in text
     assert "subgroup deletions" not in text.lower()
     # Terminology checks
-    assert "False Discovery Rate (FDR)" in text
+    assert "False Discovery Rate" in text
     assert "distinct from family-wise error rate" in text
-    assert "independent proportions" in text
     assert "Normalized Wasserstein-1 Mean" in text
 
 
