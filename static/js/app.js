@@ -44,6 +44,16 @@ export function escapeHtml(str) {
 
 document.addEventListener("DOMContentLoaded", () => {
   initNavigation();
+  // Sync upload limits dynamically from /api/health (single source of truth)
+  fetch("/api/health")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((cfg) => {
+      if (!cfg) return;
+      if (Number(cfg.max_upload_mb) > 0) State.maxUploadMb = Number(cfg.max_upload_mb);
+      if (Number(cfg.max_total_upload_mb) > 0) State.maxTotalUploadMb = Number(cfg.max_total_upload_mb);
+      syncUploadLimitHints();
+    })
+    .catch(() => {});
   initProvenance();
   initNewAuditWorkspace();
   initHistoryModule();
@@ -53,10 +63,16 @@ document.addEventListener("DOMContentLoaded", () => {
   initGfiRedesign();
   initLocalRealityCoverage();
   initAuthenticityGapQuantification();
+  // Align default tab with panel-global-fidelity marked active in HTML when opening / without a hash
+  if (!window.location.hash) {
+    State.activeTab = "global-fidelity";
+  }
   document.body.classList.toggle("gfi-active", State.activeTab === "global-fidelity");
   document.body.classList.toggle("agq-active", State.activeTab === "authenticity-gap");
   if (State.activeTab === "global-fidelity") {
-    refreshGfiRedesign(State.activeSessionId || "benchmark");
+    const initialSid = State.activeSessionId || localStorage.getItem("activeSessionId") || "benchmark";
+    loadGlobalFidelityDashboard(initialSid);
+    refreshGfiRedesign(initialSid);
   }
 });
 
@@ -184,7 +200,7 @@ function openInfoModal(key) {
     bodyEl.innerHTML = `
       <div style="display:flex; flex-direction:column; gap:12px; font-size:0.87rem; line-height:1.5; color:var(--av-ink-soft);">
         <div class="s4-panel-box"><strong>1. Domain Selection</strong> — Classify the dataset context to anchor validation and public reference search.</div>
-        <div class="s4-panel-box"><strong>2. Upload Datasets</strong> — Provide a real-world reference baseline (local upload or Hugging Face Hub) and your synthetic dataset (CSV, XLSX, XLS up to 25 MB).</div>
+        <div class="s4-panel-box"><strong>2. Upload Datasets</strong> — Provide a real-world reference baseline (local upload or Hugging Face Hub) and your synthetic dataset (CSV, XLSX, XLS up to ${getMaxUploadMb()} MB per file, ${getMaxTotalUploadMb()} MB total).</div>
         <div class="s4-panel-box"><strong>3. Validate &amp; Harmonize</strong> — Confirm readability, schema alignment, missingness, duplicates, and any required column mappings or type conversions.</div>
         <div class="s4-panel-box"><strong>4. Run Analysis</strong> — Execute one comprehensive audit across Statistical Similarity, Missing Patterns, optional Predictive Performance, and Authenticity Gaps.</div>
         <div class="s4-panel-box"><strong>5. View Results</strong> — Explore module dashboards, interactive detail modals, and download structured JSON or PDF reports from the Audit Report module.</div>
@@ -314,21 +330,30 @@ export async function switchActiveAuditSession(sessionId) {
 
   // Synchronize all dataset dropdowns across all modules
   const gfiSelect = document.getElementById("gfiDatasetSelect");
+  const gfiRdSelect = document.getElementById("gfiRdDatasetSelect");
   const lrcSelect = document.getElementById("lrcDatasetSelect");
   const agqSelect = document.getElementById("agqDatasetSelect");
+  const mod4Select = document.getElementById("mod4DatasetSelect");
+  const mod5Select = document.getElementById("mod5DatasetSelect");
   if (gfiSelect && gfiSelect.value !== sessionId) gfiSelect.value = sessionId;
+  if (gfiRdSelect && gfiRdSelect.value !== sessionId) gfiRdSelect.value = sessionId;
   if (lrcSelect && lrcSelect.value !== sessionId) lrcSelect.value = sessionId;
   if (agqSelect && agqSelect.value !== sessionId) agqSelect.value = sessionId;
+  if (mod4Select && mod4Select.value !== sessionId) mod4Select.value = sessionId;
+  if (mod5Select && mod5Select.value !== sessionId) mod5Select.value = sessionId;
 
   // Re-render the active module tab or View Results overview
   if (State.activeTab === "global-fidelity") {
     loadGlobalFidelityDashboard(sessionId);
+    refreshGfiRedesign(sessionId);
   } else if (State.activeTab === "local-coverage") {
     loadLocalRealityCoverageDashboard(sessionId);
   } else if (State.activeTab === "authenticity-gap") {
     loadAuthenticityGapDashboard(sessionId);
   } else if (State.activeTab === "downstream-utility") {
     loadDownstreamUtilityTab(sessionId);
+  } else if (State.activeTab === "robustness") {
+    loadRobustnessTab(sessionId);
   }
   const screen5 = document.getElementById("screen5Results");
   if (screen5 && !screen5.classList.contains("hidden")) {
@@ -353,13 +378,18 @@ async function initProvenance() {
     if (State.activeSessionId) {
       updateActiveSessionChip(State.activeSessionId);
       await refreshProvenance();
-      // If a direct hash URL or refresh mounted Module 2 before session restore completed,
-      // reload it now with the resolved active session ID.
-      if (State.activeTab === "local-coverage" && _lrcLoadedSessionId !== State.activeSessionId) {
+      // Reload active module with the resolved session ID so direct loads and / never stay blank or stale
+      if (State.activeTab === "global-fidelity") {
+        loadGlobalFidelityDashboard(State.activeSessionId);
+        refreshGfiRedesign(State.activeSessionId);
+      } else if (State.activeTab === "local-coverage" && _lrcLoadedSessionId !== State.activeSessionId) {
         loadLocalRealityCoverageDashboard(State.activeSessionId);
-      }
-      if (State.activeTab === "authenticity-gap" && _agqLoadedSessionId !== State.activeSessionId) {
+      } else if (State.activeTab === "authenticity-gap" && _agqLoadedSessionId !== State.activeSessionId) {
         loadAuthenticityGapDashboard(State.activeSessionId);
+      } else if (State.activeTab === "downstream-utility") {
+        loadDownstreamUtilityTab(State.activeSessionId);
+      } else if (State.activeTab === "robustness") {
+        loadRobustnessTab(State.activeSessionId);
       }
     } else {
       updateHeaderProvenance({
@@ -368,6 +398,10 @@ async function initProvenance() {
         real_rows: 0,
         synth_file: "None"
       });
+      if (State.activeTab === "global-fidelity") {
+        loadGlobalFidelityDashboard("benchmark");
+        refreshGfiRedesign("benchmark");
+      }
     }
   } catch (err) {
     console.warn("Could not initialize sessions/provenance:", err);
@@ -750,7 +784,25 @@ function initWorkflowPathSelection() {
 // Step 2: Dropzones, File Validation, & Inspection
 // -----------------------------------------------------------------------------
 const ALLOWED_UPLOAD_EXTS = [".csv", ".xlsx", ".xls"];
-const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+const DEFAULT_MAX_UPLOAD_MB = 15;
+const DEFAULT_MAX_TOTAL_UPLOAD_MB = 24;
+
+function getMaxUploadMb() {
+  return Number(State.maxUploadMb) > 0 ? Number(State.maxUploadMb) : DEFAULT_MAX_UPLOAD_MB;
+}
+
+function getMaxTotalUploadMb() {
+  return Number(State.maxTotalUploadMb) > 0 ? Number(State.maxTotalUploadMb) : DEFAULT_MAX_TOTAL_UPLOAD_MB;
+}
+
+function syncUploadLimitHints() {
+  const perFileMb = getMaxUploadMb();
+  const totalMb = getMaxTotalUploadMb();
+  const text = `Supports CSV, XLSX, XLS · Up to ${perFileMb} MB per file (${totalMb} MB total)`;
+  document.querySelectorAll(".s2-dropzone-hint, .dropzone-formats-hint").forEach((el) => {
+    el.textContent = text;
+  });
+}
 
 function setInlineUploadError(elId, message) {
   const el = document.getElementById(elId);
@@ -774,9 +826,10 @@ function validateSelectedFile(file) {
   if (file.size === 0) {
     return `The selected file "${file.name}" is empty.`;
   }
-  if (file.size > MAX_UPLOAD_BYTES) {
+  const maxMb = getMaxUploadMb();
+  if (file.size > maxMb * 1024 * 1024) {
     const mb = (file.size / (1024 * 1024)).toFixed(1);
-    return `File "${file.name}" (${mb} MB) exceeds the 25 MB limit.`;
+    return `File "${file.name}" (${mb} MB) exceeds the ${maxMb} MB limit.`;
   }
   return null;
 }
@@ -1041,10 +1094,18 @@ async function handleInspectDatasets(isPathB = false) {
     return;
   }
 
-  const maxBytes = MAX_UPLOAD_BYTES;
+  const maxPerFileMb = getMaxUploadMb();
+  const maxTotalMb = getMaxTotalUploadMb();
+  const maxBytes = maxPerFileMb * 1024 * 1024;
   if (synthFile.size > maxBytes || (realFile && realFile.size > maxBytes)) {
-    setInlineUploadError("inspectError", "One or more files exceed the 25 MB size limit.");
-    updateStep2Readiness("error", "File size exceeds 25 MB limit");
+    setInlineUploadError("inspectError", `One or more files exceed the ${maxPerFileMb} MB size limit.`);
+    updateStep2Readiness("error", `File size exceeds ${maxPerFileMb} MB limit`);
+    return;
+  }
+  const combinedBytes = synthFile.size + (realFile ? realFile.size : 0);
+  if (combinedBytes > maxTotalMb * 1024 * 1024) {
+    setInlineUploadError("inspectError", `Combined upload size (${(combinedBytes / (1024 * 1024)).toFixed(1)} MB) exceeds the ${maxTotalMb} MB total limit.`);
+    updateStep2Readiness("error", `Combined size exceeds ${maxTotalMb} MB limit`);
     return;
   }
 
@@ -2287,7 +2348,7 @@ async function triggerHfSearch() {
     if (candidates.length === 0) {
       grid.innerHTML = `
         <div style="grid-column: 1 / -1; padding: 24px; text-align: center; color: var(--text-muted); background: var(--surface-subtle); border-radius: var(--radius-md);">
-          No verified tabular datasets found on Hugging Face Hub for "${query || domain}". Try searching for specific domain keywords like "credit", "bank", or "patient".
+          No verified tabular datasets found on Hugging Face Hub for "${escapeHtml(query || domain)}". Try searching for specific domain keywords like "credit", "bank", or "patient".
         </div>
       `;
       return;
@@ -2382,14 +2443,15 @@ async function inspectHfRepo(repoId) {
       filesList.innerHTML = files.map((f) => {
         const sizeMb = f.size_bytes ? (f.size_bytes / (1024 * 1024)).toFixed(2) : "Unknown";
         const isSupported = [".csv", ".xlsx", ".xls"].some((ext) => f.path.toLowerCase().endsWith(ext));
-        const isOverLimit = f.size_bytes && f.size_bytes > 25 * 1024 * 1024;
+        const maxPerFileMb = getMaxUploadMb();
+        const isOverLimit = f.size_bytes && f.size_bytes > maxPerFileMb * 1024 * 1024;
 
         let actionButton = "";
         if (isOverLimit) {
-          actionButton = `<span style="font-size: 0.75rem; color: #dc2626; font-weight: 600;">Exceeds 25 MB limit</span>`;
+          actionButton = `<span style="font-size: 0.75rem; color: #dc2626; font-weight: 600;">Exceeds ${maxPerFileMb} MB limit</span>`;
         } else if (isSupported) {
           actionButton = `
-            <button class="btn btn-primary btn-sm btn-retrieve-hf" data-repo-id="${repoId}" data-file-path="${f.path}" style="font-size: 0.78rem; padding: 4px 12px;">
+            <button class="btn btn-primary btn-sm btn-retrieve-hf" data-repo-id="${escapeHtml(repoId)}" data-file-path="${escapeHtml(f.path)}" style="font-size: 0.78rem; padding: 4px 12px;">
               Select & Retrieve
             </button>
           `;
@@ -2400,8 +2462,8 @@ async function inspectHfRepo(repoId) {
         return `
           <div style="display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; background: #ffffff; border: 1px solid var(--border-light); border-radius: var(--radius-sm);">
             <div>
-              <div style="font-weight: 600; font-size: 0.84rem; color: var(--text-main); font-family: var(--font-mono);">${f.path}</div>
-              <div style="font-size: 0.75rem; color: var(--text-subtle);">Size: ${sizeMb} MB | Extension: ${f.extension}</div>
+              <div style="font-weight: 600; font-size: 0.84rem; color: var(--text-main); font-family: var(--font-mono);">${escapeHtml(f.path)}</div>
+              <div style="font-size: 0.75rem; color: var(--text-subtle);">Size: ${escapeHtml(sizeMb)} MB | Extension: ${escapeHtml(f.extension)}</div>
             </div>
             <div>${actionButton}</div>
           </div>
@@ -2430,7 +2492,7 @@ async function retrieveHfDataset(repoId, filePath) {
   const subtextEl = document.getElementById("hfSelectedSubtext");
   const inspectBox = document.getElementById("hfInspectContainer");
 
-  if (statusEl) statusEl.innerHTML = `<span class="spinner"></span> Safely downloading ${filePath} from Hugging Face Hub (streaming with 25 MB guard)...`;
+  if (statusEl) statusEl.innerHTML = `<span class="spinner"></span> Safely downloading ${escapeHtml(filePath)} from Hugging Face Hub (streaming with ${getMaxUploadMb()} MB guard)...`;
 
   try {
     const res = await API.retrievePublicDataset(repoId, filePath);
@@ -3100,7 +3162,7 @@ async function loadHistoryDirectory() {
         ? `<span class="session-badge-ref">Precomputed Benchmark</span>`
         : `<span class="session-badge-custom">Completed Audit</span>`;
 
-      const domainBadge = `<span class="chip" style="background: var(--surface-subtle); color: var(--text-main);">Domain: ${audit.domain || "General"}</span>`;
+      const domainBadge = `<span class="chip" style="background: var(--surface-subtle); color: var(--text-main);">Domain: ${escapeHtml(audit.domain || "General")}</span>`;
       const dateText = audit.created_at ? new Date(audit.created_at).toLocaleString() : "Reference Benchmark";
 
       let sourceText = "";
@@ -3123,20 +3185,20 @@ async function loadHistoryDirectory() {
           <div class="history-item-header">
             <div>
               <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-                <span class="history-item-title">${audit.name}</span>
+                <span class="history-item-title">${escapeHtml(audit.name)}</span>
                 ${statusBadge}
                 ${domainBadge}
               </div>
               <div class="history-item-details" style="margin-top: 6px;">
-                <span>🕒 ${dateText}</span>
-                <span>📊 ${sourceText}</span>
+                <span>🕒 ${escapeHtml(dateText)}</span>
+                <span>📊 ${escapeHtml(sourceText)}</span>
               </div>
             </div>
             <div class="history-item-actions">
               <a href="/api/reports/download/local_gap_primary_report.json?session_id=${encodeURIComponent(audit.id)}" class="btn btn-outline btn-sm" download>
                 <span>📥</span> <span>Report (JSON)</span>
               </a>
-              <button class="btn btn-primary btn-sm btn-open-audit" data-id="${audit.id}">
+              <button class="btn btn-primary btn-sm btn-open-audit" data-id="${escapeHtml(audit.id)}">
                 <span>🔬</span> <span>View Results</span>
               </button>
             </div>
@@ -4299,7 +4361,7 @@ function updateGfiRelationshipsTable(relationships) {
 
     return `
       <tr data-rel-idx="${rel.index || idx + 1}" title="Click for details">
-        <td style="font-weight: 600; color: #14241d;">${rel.feature_pair}</td>
+        <td style="font-weight: 600; color: #14241d;">${escapeHtml(rel.feature_pair)}</td>
         <td style="text-align: right; font-family: var(--font-mono); font-size: 0.78rem;">${rel.real_value !== null ? Number(rel.real_value).toFixed(2) : "—"}</td>
         <td style="text-align: right; font-family: var(--font-mono); font-size: 0.78rem;">${rel.synthetic_value !== null ? Number(rel.synthetic_value).toFixed(2) : "—"}</td>
         <td style="text-align: center;"><span class="gfi-badge-status ${badgeClass}">${badgeLabel}</span></td>
@@ -4349,17 +4411,17 @@ function openGfiRelationshipDetailModal(rel) {
   let limitations = "";
 
   if (isPearson) {
-    meaningText = `Pearson linear correlation measures the direction and strength of a linear relationship between two continuous numerical variables (${col1} and ${col2}). A positive value means higher values of ${col1} tend to correspond to higher values of ${col2}; a negative value indicates an inverse relationship.`;
+    meaningText = `Pearson linear correlation measures the direction and strength of a linear relationship between two continuous numerical variables (${escapeHtml(col1)} and ${escapeHtml(col2)}). A positive value means higher values of ${escapeHtml(col1)} tend to correspond to higher values of ${escapeHtml(col2)}; a negative value indicates an inverse relationship.`;
     metricRange = "[-1.0, +1.0] (where +1.0 indicates perfect positive linear correlation, -1.0 indicates perfect negative linear correlation, and 0.0 indicates no linear correlation)";
     formulaDesc = "r = Σ (x_i - x̄)(y_i - ȳ) / [ √(Σ (x_i - x̄)²) √(Σ (y_i - ȳ)²) ]";
     limitations = "Pearson correlation measures only linear relationships and is sensitive to extreme outliers. It does not establish non-linear relationships or causal effects.";
   } else if (isSpearman) {
-    meaningText = `Spearman rank correlation measures the direction and strength of a monotonic relationship between ${col1} and ${col2} using rank-transformed observations. It assesses whether values consistently increase together, even if the rate of increase is not strictly linear.`;
+    meaningText = `Spearman rank correlation measures the direction and strength of a monotonic relationship between ${escapeHtml(col1)} and ${escapeHtml(col2)} using rank-transformed observations. It assesses whether values consistently increase together, even if the rate of increase is not strictly linear.`;
     metricRange = "[-1.0, +1.0] (where +1.0 indicates perfect monotonic relationship, and 0.0 indicates no rank relationship)";
     formulaDesc = "ρ = 1 - [ (6 Σ d_i²) / (n (n² - 1)) ], where d_i are rank differences between observations.";
     limitations = "Monotonic rank correlation does not distinguish linear from non-linear monotonic patterns and does not establish causation.";
   } else {
-    meaningText = `Cramér's V measures the strength of association between two categorical variables (${col1} and ${col2}) based on contingency table chi-square cross-tabulation. It quantifies how much knowing the category level of ${col1} informs the category of ${col2}.`;
+    meaningText = `Cramér's V measures the strength of association between two categorical variables (${escapeHtml(col1)} and ${escapeHtml(col2)}) based on contingency table chi-square cross-tabulation. It quantifies how much knowing the category level of ${escapeHtml(col1)} informs the category of ${escapeHtml(col2)}.`;
     metricRange = "[0.0, 1.0] (where 0.0 indicates complete statistical independence, and 1.0 indicates complete categorical association)";
     formulaDesc = "V = √[ χ² / (n · min(r - 1, c - 1)) ], where r and c are row and column counts of the cross-tabulation contingency table.";
     limitations = "Cramér's V is non-directional (strictly non-negative in [0, 1]) and does not indicate whether categories co-occur positively or negatively. It treats all categorical classes as equidistant.";
@@ -4372,10 +4434,10 @@ function openGfiRelationshipDetailModal(rel) {
   if (isCramer) {
     if (numSigned < -0.05) {
       directionSummary = `Association <strong>decreased</strong> by ${absDiff} in synthetic data (from ${realVal} in reference data to ${synthVal} in synthetic data).`;
-      qualityClarification = `<strong>Contextual Note on Non-Negative Measures:</strong> Because Cramér's V is bounded in [0.0, 1.0], a negative difference (Δ = ${signedDiff}) indicates a <em>weaker measured dependency</em> in synthetic data. A lower association is <strong>not automatically worse data quality</strong>; it indicates the synthetic generator attenuated the empirical relationship between '${col1}' and '${col2}'.`;
+      qualityClarification = `<strong>Contextual Note on Non-Negative Measures:</strong> Because Cramér's V is bounded in [0.0, 1.0], a negative difference (Δ = ${signedDiff}) indicates a <em>weaker measured dependency</em> in synthetic data. A lower association is <strong>not automatically worse data quality</strong>; it indicates the synthetic generator attenuated the empirical relationship between '${escapeHtml(col1)}' and '${escapeHtml(col2)}'.`;
     } else if (numSigned > 0.05) {
       directionSummary = `Association <strong>increased</strong> by +${absDiff} in synthetic data (from ${realVal} in reference data to ${synthVal} in synthetic data).`;
-      qualityClarification = `The synthetic data exhibits a stronger association between '${col1}' and '${col2}' than was observed in the real baseline.`;
+      qualityClarification = `The synthetic data exhibits a stronger association between '${escapeHtml(col1)}' and '${escapeHtml(col2)}' than was observed in the real baseline.`;
     } else {
       directionSummary = `Association is <strong>closely preserved</strong> between real and synthetic data (shift of only ${signedDiff}).`;
       qualityClarification = `The synthetic generator faithfully captured this categorical relationship.`;
@@ -4383,7 +4445,7 @@ function openGfiRelationshipDetailModal(rel) {
   } else {
     if (numSigned < -0.05) {
       directionSummary = `Correlation <strong>decreased</strong> by ${absDiff} in synthetic data (from ${realVal} in reference data to ${synthVal} in synthetic data).`;
-      qualityClarification = `The synthetic dataset exhibits a weaker correlation than reference data. Downstream predictive models that depend on joint interaction between '${col1}' and '${col2}' may perform differently.`;
+      qualityClarification = `The synthetic dataset exhibits a weaker correlation than reference data. Downstream predictive models that depend on joint interaction between '${escapeHtml(col1)}' and '${escapeHtml(col2)}' may perform differently.`;
     } else if (numSigned > 0.05) {
       directionSummary = `Correlation <strong>increased</strong> by +${absDiff} in synthetic data (from ${realVal} in reference data to ${synthVal} in synthetic data).`;
       qualityClarification = `The synthetic data amplifies the correlation between these features compared to the reference baseline.`;
@@ -4408,7 +4470,7 @@ function openGfiRelationshipDetailModal(rel) {
   const bodyHtml = `
     <div style="display:flex; flex-direction:column; gap:14px;">
       <div style="background:#f2efe8; border:1px solid #e2ddd3; border-radius:8px; padding:12px 14px;">
-        <div style="font-size:1.05rem; font-weight:700; color:#14241d;">${col1} and ${col2}</div>
+        <div style="font-size:1.05rem; font-weight:700; color:#14241d;">${escapeHtml(col1)} and ${escapeHtml(col2)}</div>
         <div style="font-size:0.86rem; color:#3c4e46; margin-top:4px; line-height:1.45;">${plainTakeaway}</div>
       </div>
 
@@ -4628,13 +4690,13 @@ function showGfiValidationDetailModal(v) {
 
       <div>
         <div style="font-size:0.74rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#334155; margin-bottom:4px;">1. Purpose in Plain Language</div>
-        <div style="font-size:0.82rem; color:#475569; line-height:1.5;">${v.purpose || v.description}</div>
+        <div style="font-size:0.82rem; color:#475569; line-height:1.5;">${escapeHtml(v.purpose || v.description)}</div>
       </div>
 
       <div>
         <div style="font-size:0.74rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#334155; margin-bottom:4px;">2. Actual Execution Result & Evidence</div>
         <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:10px 12px; font-size:0.8rem; font-family:var(--font-mono); color:#1e293b;">
-          ${v.evidence || "No specific evidence recorded."}
+          ${escapeHtml(v.evidence || "No specific evidence recorded.")}
         </div>
       </div>
 
@@ -4833,7 +4895,7 @@ function showGfiAllRelationshipsModal() {
 
     return `
       <tr data-rel-modal-idx="${rel.index || idx + 1}" style="cursor:pointer;" title="Click for details">
-        <td style="font-weight:600; color:#14241d;">${rel.feature_pair}</td>
+        <td style="font-weight:600; color:#14241d;">${escapeHtml(rel.feature_pair)}</td>
         <td style="text-align:right; font-family:var(--font-mono); font-size:0.78rem;">${rel.real_value !== null ? Number(rel.real_value).toFixed(2) : "—"}</td>
         <td style="text-align:right; font-family:var(--font-mono); font-size:0.78rem;">${rel.synthetic_value !== null ? Number(rel.synthetic_value).toFixed(2) : "—"}</td>
         <td style="text-align:center;"><span class="gfi-badge-status ${badgeClass}">${badgeLabel}</span></td>
@@ -4887,8 +4949,8 @@ function showGfiAllRulesModal() {
     const isPass = r.status === "Passed";
     return `
       <tr>
-        <td style="font-weight:600; color:#14241d;">${r.rule}</td>
-        <td style="color:#5d6e66; font-size:0.78rem;">${r.dataset}</td>
+        <td style="font-weight:600; color:#14241d;">${escapeHtml(r.rule)}</td>
+        <td style="color:#5d6e66; font-size:0.78rem;">${escapeHtml(r.dataset)}</td>
         <td style="text-align:right; font-family:var(--font-mono); font-size:0.78rem;">${r.eligible_records ? formatNum(r.eligible_records) : "—"}</td>
         <td style="text-align:right; font-family:var(--font-mono); font-weight:600; color:${isPass ? '#0a5136' : '#92201b'};">${r.violations}</td>
         <td style="text-align:center;">
@@ -6835,55 +6897,119 @@ export async function loadDownstreamUtilityTab(sessionId = "benchmark") {
 }
 
 export async function loadRobustnessTab(sessionId = "benchmark") {
+  const sid = sessionId || State.activeSessionId || "benchmark";
   const datasetSelect = document.getElementById("mod5DatasetSelect");
   if (datasetSelect) {
     datasetSelect.innerHTML = "";
     const bOpt = document.createElement("option");
     bOpt.value = "benchmark";
     bOpt.textContent = "Bank Marketing (bank-full)";
-    if (sessionId === "benchmark") bOpt.selected = true;
+    if (sid === "benchmark") bOpt.selected = true;
     datasetSelect.appendChild(bOpt);
 
     const sessions = State.sessions || [];
     sessions.forEach((s) => {
-      const sid = s.id || s.session_id;
-      if (sid !== "benchmark") {
+      const optSid = s.id || s.session_id;
+      if (optSid !== "benchmark") {
         const opt = document.createElement("option");
-        opt.value = sid;
-        opt.textContent = `${s.name || sid} (${s.domain || "Tabular"})`;
-        if (sid === sessionId) opt.selected = true;
+        opt.value = optSid;
+        opt.textContent = `${s.name || optSid} (${s.domain || "Tabular"})`;
+        if (optSid === sid) opt.selected = true;
         datasetSelect.appendChild(opt);
       }
     });
   }
 
+  const resetKnockoutField = (prefix, statusText, noticeText) => {
+    const statEl = document.getElementById(`mod5Defect${prefix}Status`);
+    const pvalEl = document.getElementById(`mod5Defect${prefix}PValue`);
+    const tvdEl = document.getElementById(`mod5Defect${prefix}TVD`);
+    if (statEl) {
+      statEl.textContent = statusText;
+      statEl.style.color = "#64748b";
+    }
+    if (pvalEl) pvalEl.textContent = noticeText;
+    if (tvdEl) tvdEl.textContent = "Global TVD shift: N/A";
+  };
+
   try {
-    const res = await API.getControlledKnockouts(sessionId);
-    if (res.defect_a) {
+    const res = await API.getControlledKnockouts(sid);
+    const dA = res && (res.defect_a || res.defect_a_small_2d);
+    const dB = res && (res.defect_b || res.defect_b_large_1d);
+    if (dA) {
       const statEl = document.getElementById("mod5DefectAStatus");
       const pvalEl = document.getElementById("mod5DefectAPValue");
       const tvdEl = document.getElementById("mod5DefectATVD");
-      const pA = Number(res.defect_a.fdr_p_value);
+      const recoveredA = dA.recovered !== undefined ? dA.recovered : Boolean(dA.local_detected_knockout);
+      const pA = Number(dA.fdr_p_value !== undefined ? dA.fdr_p_value : dA.knockout?.gap_p_value_adjusted_bh);
+      const tvdA = dA.global_tvd_shift !== undefined ? dA.global_tvd_shift : dA.global_mean_tvd_shift;
       const sigA = Number.isFinite(pA) ? (pA < 0.05 ? " (p < 0.05)" : " (p ≥ 0.05)") : "";
-      if (statEl) statEl.textContent = res.defect_a.recovered ? "Recovered (deleted in synthetic fixture)" : "Not Recovered";
+      if (statEl) {
+        statEl.textContent = recoveredA ? "Recovered (deleted in synthetic fixture)" : "Not Recovered";
+        statEl.style.color = "#92201b";
+      }
       if (pvalEl) pvalEl.textContent = Number.isFinite(pA) ? `Adj P-Value: ${formatPValue(pA)}${sigA}` : "Adj P-Value: Not computed";
-      if (tvdEl) tvdEl.textContent = res.defect_a.global_tvd_shift !== null && res.defect_a.global_tvd_shift !== undefined ? `Global TVD shift: +${res.defect_a.global_tvd_shift}` : "Global TVD shift: Not computed";
+      if (tvdEl) tvdEl.textContent = tvdA !== null && tvdA !== undefined ? `Global TVD shift: +${Number(tvdA).toFixed(4)}` : "Global TVD shift: Not computed";
+    } else {
+      resetKnockoutField("A", "Benchmark fixture only", res?.is_custom_audit ? "Not applicable to custom uploads" : "Adj P-Value: N/A");
     }
-    if (res.defect_b) {
+    if (dB) {
       const statEl = document.getElementById("mod5DefectBStatus");
       const pvalEl = document.getElementById("mod5DefectBPValue");
       const tvdEl = document.getElementById("mod5DefectBTVD");
-      const pB = Number(res.defect_b.fdr_p_value);
+      const recoveredB = dB.recovered !== undefined ? dB.recovered : Boolean(dB.local_detected_knockout);
+      const pB = Number(dB.fdr_p_value !== undefined ? dB.fdr_p_value : dB.knockout?.gap_p_value_adjusted_bh);
+      const tvdB = dB.global_tvd_shift !== undefined ? dB.global_tvd_shift : dB.global_tvd_housing_shift;
       const sigB = Number.isFinite(pB) ? (pB < 0.05 ? " (p < 0.05)" : " (p ≥ 0.05)") : "";
-      if (statEl) statEl.textContent = res.defect_b.recovered ? "Recovered (deleted in synthetic fixture)" : "Not Recovered";
+      if (statEl) {
+        statEl.textContent = recoveredB ? "Recovered (deleted in synthetic fixture)" : "Not Recovered";
+        statEl.style.color = "#92201b";
+      }
       if (pvalEl) pvalEl.textContent = Number.isFinite(pB) ? `Adj P-Value: ${formatPValue(pB)}${sigB}` : "Adj P-Value: Not computed";
-      if (tvdEl) tvdEl.textContent = res.defect_b.global_tvd_shift !== null && res.defect_b.global_tvd_shift !== undefined ? `Global TVD shift: +${res.defect_b.global_tvd_shift}` : "Global TVD shift: Not computed";
+      if (tvdEl) tvdEl.textContent = tvdB !== null && tvdB !== undefined ? `Global TVD shift: +${Number(tvdB).toFixed(4)}` : "Global TVD shift: Not computed";
+    } else {
+      resetKnockoutField("B", "Benchmark fixture only", res?.is_custom_audit ? "Not applicable to custom uploads" : "Adj P-Value: N/A");
     }
   } catch (err) {
     console.warn("Failed to load robustness data:", err);
+    resetKnockoutField("A", "Unavailable", "Adj P-Value: —");
+    resetKnockoutField("B", "Unavailable", "Adj P-Value: —");
   }
 }
 
+let _pdfToastTimer = null;
+function showPdfDownloadStatus(message, kind = "info") {
+  let toast = document.getElementById("avPdfToast");
+  if (!toast) {
+    toast = document.createElement("div");
+    toast.id = "avPdfToast";
+    toast.setAttribute("role", "status");
+    toast.setAttribute("aria-live", "polite");
+    toast.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:9999;padding:10px 16px;border-radius:8px;font-size:0.84rem;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,0.14);max-width:420px;transition:opacity 0.2s;";
+    document.body.appendChild(toast);
+  }
+  if (_pdfToastTimer) clearTimeout(_pdfToastTimer);
+  toast.textContent = message;
+  if (kind === "success") {
+    toast.style.background = "#ecfdf5";
+    toast.style.border = "1px solid #a7f3d0";
+    toast.style.color = "#065f46";
+  } else if (kind === "error") {
+    toast.style.background = "#fef2f2";
+    toast.style.border = "1px solid #fecaca";
+    toast.style.color = "#991b1b";
+  } else {
+    toast.style.background = "#f8fafc";
+    toast.style.border = "1px solid #cbd5e1";
+    toast.style.color = "#334155";
+  }
+  toast.style.opacity = "1";
+  if (kind !== "info") {
+    _pdfToastTimer = setTimeout(() => {
+      toast.style.opacity = "0";
+    }, 4500);
+  }
+}
 
 export async function downloadSessionPdf(sessionId) {
   const sid = sessionId || State.activeSessionId || "benchmark";
@@ -6895,6 +7021,7 @@ export async function downloadSessionPdf(sessionId) {
   if (btnText) btnText.textContent = "Generating PDF...";
   if (btn) btn.disabled = true;
   if (screen6Btn) screen6Btn.disabled = true;
+  showPdfDownloadStatus("Generating PDF audit report...", "info");
 
   try {
     const url = `/api/reports/pdf?session_id=${encodeURIComponent(sid)}`;
@@ -6914,16 +7041,10 @@ export async function downloadSessionPdf(sessionId) {
     window.URL.revokeObjectURL(downloadUrl);
     document.body.removeChild(a);
 
-    if (typeof showToast === "function") {
-      showToast("PDF report downloaded successfully!", "success");
-    }
+    showPdfDownloadStatus(`PDF report downloaded successfully (authenticheck_${sid}_audit_report.pdf).`, "success");
   } catch (err) {
     console.error("PDF download failed:", err);
-    if (typeof showToast === "function") {
-      showToast(`Failed to generate PDF: ${err.message}`, "error");
-    } else {
-      alert(`Failed to generate PDF: ${err.message}`);
-    }
+    showPdfDownloadStatus(`Failed to generate PDF: ${err.message}`, "error");
   } finally {
     if (btnText) btnText.textContent = originalText;
     if (btn) btn.disabled = false;
