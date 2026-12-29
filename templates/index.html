@@ -582,7 +582,7 @@
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>
                 </div>
                 <div class="lrc-kpi-meta">
-                  <span class="lrc-kpi-label">Regions not flagged</span>
+                  <span class="lrc-kpi-label">Not in displayed cards</span>
                   <span class="lrc-kpi-val" id="lrcNotFlagged">—</span>
                 </div>
               </div>
@@ -2520,8 +2520,8 @@
                 <div class="results-kpi-icon" style="color: #065f46;">⚖️</div>
                 <div class="results-kpi-meta">
                   <span class="results-kpi-val" id="kpiDoneEquiv" style="color: #065f46;">—</span>
-                  <span class="results-kpi-label">Proven Equivalent</span>
-                  <span class="results-kpi-sub">Matches real data closely</span>
+                  <span class="results-kpi-label">Equivalent (TOST)</span>
+                  <span class="results-kpi-sub">Within equivalence margin &plusmn;&delta;</span>
                 </div>
               </div>
             </div>
@@ -2650,7 +2650,7 @@
               <span class="kpi-subtext">Relative ratio &le; 0.25</span>
             </div>
             <div class="kpi-card kpi-equiv">
-              <span class="kpi-label">Proven Equivalent</span>
+              <span class="kpi-label">Equivalent (TOST)</span>
               <span class="kpi-value" id="histKpiEquiv" style="color: var(--status-equivalence-text);">—</span>
               <span class="kpi-subtext">Within equivalence margin (&plusmn;&delta;)</span>
             </div>
@@ -2713,7 +2713,7 @@
                   Global TVD shift: +0.0064 (Undetected by macro metrics)
                 </div>
                 <div style="font-size: 0.78rem; color: var(--text-subtle); margin-top: 8px;">
-                  ✓ Proves local detection succeeds where global metrics fail to flag localized deletion.
+                  ✓ Demonstrates local detection succeeds in this knockout case where global metrics fail to flag localized deletion.
                 </div>
               </div>
 
@@ -2734,7 +2734,7 @@
                   Global TVD shift: +0.4221 (Macro drift flagged)
                 </div>
                 <div style="font-size: 0.78rem; color: var(--text-subtle); margin-top: 8px;">
-                  ✓ Proves both local and global detectors reliably capture massive marginal defects.
+                  ✓ Demonstrates both local and global detectors capture this large marginal deletion case.
                 </div>
               </div>
             </div>
