@@ -393,7 +393,7 @@ function initNavigation() {
   const navItems = document.querySelectorAll(".sidebar-nav .nav-item");
 
   navItems.forEach((btn) => {
-    btn.addEventListener("click", (e) => {
+    const activateNav = (e) => {
       e.preventDefault();
       const targetTab = btn.getAttribute("data-tab");
       const action = btn.getAttribute("data-action");
@@ -411,6 +411,12 @@ function initNavigation() {
         _navigateTo("results", { sessionId: sid, push: true });
       } else if (modalKey) {
         openInfoModal(modalKey);
+      }
+    };
+    btn.addEventListener("click", activateNav);
+    btn.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        activateNav(e);
       }
     });
   });

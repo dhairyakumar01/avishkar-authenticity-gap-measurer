@@ -160,3 +160,24 @@ def test_dpr07_step4_pipeline_explicit_module_codes() -> None:
     assert "Order: M1 &rarr; M2 &rarr; M4 &rarr; M3" in html
     for code in (">M1<", ">M2<", ">M4<", ">M3<"):
         assert html.count(code) >= 2, f"Expected module badge {code} in both Step 4 strip and timeline"
+
+
+def test_dpr09_mobile_nav_wraps_without_clipping() -> None:
+    css = (ROOT / "static/css/redesign.css").read_text(encoding="utf-8")
+    assert ".sidebar-nav .nav-item" in css
+    assert "flex-wrap: wrap;" in css
+    assert "overflow-x: visible;" in css
+    assert "@media (max-width: 420px)" in css
+    # Ensure mobile nav no longer relies on horizontal scroll overflow-x: auto
+    mobile_block = css[css.index("@media (max-width: 768px)"):css.index("@media (max-width: 520px)")]
+    assert "overflow-x: auto" not in mobile_block
+    assert "flex-shrink: 0" not in mobile_block
+
+
+def test_dpr10_nav_items_keyboard_accessible() -> None:
+    app_js = (ROOT / "static/js/app.js").read_text(encoding="utf-8")
+    assert 'btn.addEventListener("keydown"' in app_js
+    assert 'e.key === "Enter" || e.key === " "' in app_js
+    assert "activateNav(e);" in app_js
+
+
