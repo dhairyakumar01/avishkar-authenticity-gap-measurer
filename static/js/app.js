@@ -5,7 +5,7 @@
  * and comprehensive scientific audit exploration.
  */
 
-import { API } from "./api.js";
+import { API } from "./api.js?v=20261229c";
 import { State } from "./state.js";
 import { renderLocalGapsTable, openDrawer, closeDrawer, formatPValue } from "./components.js";
 import { initGfiRedesign, refreshGfiRedesign } from "./gfi-enhancements.js";
