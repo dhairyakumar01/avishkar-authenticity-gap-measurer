@@ -52,6 +52,8 @@ def list_audit_sessions():
     return jsonify({
         "active_session_id": services.get_active_session_id(),
         "sessions": services.get_audit_sessions_list(),
+        "persistence_backend": services.get_persistence_backend(),
+        "durable_persistence": services.is_durable_persistence_enabled(),
     })
 
 

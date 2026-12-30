@@ -179,12 +179,18 @@ function _syncAllDatasetDropdowns(sessionId) {
 
 function _showSessionUnavailableOnProfile(requestedSid, errMsg) {
   State.activeSessionId = null;
+  try {
+    if (localStorage.getItem("activeSessionId") === requestedSid) {
+      localStorage.removeItem("activeSessionId");
+    }
+  } catch (_) {}
   _clearModuleCachesForSessionSwitch();
+  _setAppUrl("/profile", false);
   _applyPanelState("profile");
   loadProfilePage().then(() => {
     const alertEl = document.getElementById("profileAlertBanner");
     if (alertEl) {
-      alertEl.textContent = `Could not restore audit session '${requestedSid}': ${errMsg || "Historical results are unavailable."}`;
+      alertEl.textContent = `Could not restore audit session '${requestedSid}': ${errMsg || "Historical results are unavailable."} If this deployment uses ephemeral storage without DATABASE_URL, older sessions are cleared after server restart.`;
       alertEl.hidden = false;
     }
   });
@@ -716,6 +722,12 @@ export async function loadProfilePage() {
     if (seq !== _profileLoadSeq) return;
     const rawSessions = Array.isArray(data?.sessions) ? data.sessions : [];
     State.sessions = rawSessions;
+    const storageMetaEl = document.querySelector("#panel-profile .prof-id-meta");
+    if (storageMetaEl) {
+      storageMetaEl.textContent = data?.persistence_backend === "postgres"
+        ? "Durable cloud database enabled — completed audits persist across restarts and redeployments."
+        : "Local workspace storage — audits persist across restarts on local disk; configure DATABASE_URL on ephemeral hosts (e.g., Render Free Tier) for durability across restarts.";
+    }
 
     // Sort strictly reverse chronological by actual timestamp (newest first)
     const sorted = [...rawSessions].sort((a, b) => {

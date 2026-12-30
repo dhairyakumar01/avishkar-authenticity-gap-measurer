@@ -16,5 +16,9 @@ services:
         value: "180"
       - key: AVISHKAR_MAX_LOADED_SESSIONS
         value: "1"
+      - key: AVISHKAR_MAX_HISTORY_INDEX
+        value: "50"
+      - key: DATABASE_URL
+        sync: false
       - key: PYTHONPATH
         value: /app/src

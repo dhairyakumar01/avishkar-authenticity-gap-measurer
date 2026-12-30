@@ -35,7 +35,7 @@ from authenticity_gap.local_gap import (
     fit_discretization_schema,
     mine_candidate_subgroups,
 )
-from authenticity_gap.web import validation_service
+from authenticity_gap.web import persistence, validation_service
 from authenticity_gap.web.json_utils import clean_df_preview, sanitize_for_json
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent.parent
@@ -69,6 +69,7 @@ def get_history_dir() -> Path:
 def configure_history_dir(history_dir: Optional[Path] = None) -> Path:
     """Configure the active audit history directory. Pass None to restore default behavior."""
     global HISTORY_DIR, _HISTORY_DIR_OVERRIDE
+    prev_active = get_history_dir().resolve()
     if history_dir is None:
         _HISTORY_DIR_OVERRIDE = None
         HISTORY_DIR = DEFAULT_HISTORY_DIR
@@ -77,6 +78,8 @@ def configure_history_dir(history_dir: Optional[Path] = None) -> Path:
         _HISTORY_DIR_OVERRIDE = resolved
         HISTORY_DIR = resolved
     active = get_history_dir()
+    if prev_active != active.resolve():
+        _SESSION_INDEX.clear()
     if active == DEFAULT_HISTORY_DIR or _HISTORY_DIR_OVERRIDE is not None or os.environ.get("AVISHKAR_HISTORY_DIR", "").strip():
         active.mkdir(parents=True, exist_ok=True)
     return active
@@ -202,7 +205,23 @@ MAX_UPLOAD_SIZE_BYTES = get_max_upload_bytes()
 
 # Session store: session_id -> AuditSession dictionary
 _AUDIT_SESSIONS: Dict[str, Dict[str, Any]] = {}
+_SESSION_INDEX: Dict[str, Dict[str, Any]] = {}
 _ACTIVE_SESSION_ID: Optional[str] = None
+
+
+def get_persistence_backend() -> str:
+    return persistence.get_backend_name()
+
+
+def is_durable_persistence_enabled() -> bool:
+    return persistence.is_postgres_enabled()
+
+
+def _get_max_history_index() -> int:
+    try:
+        return max(10, int(os.environ.get("AVISHKAR_MAX_HISTORY_INDEX", "50")))
+    except ValueError:
+        return 50
 _SESSION_LOCK = threading.RLock()
 _SESSION_PINS: Dict[str, int] = {}
 _RELOAD_LOCKS: Dict[str, threading.Lock] = {}
@@ -797,11 +816,15 @@ def _write_session_json(session_id: str, sess_dir: Path, session: Dict[str, Any]
     }
     target_file = sess_dir / "session.json"
     tmp_file = sess_dir / "session.json.tmp"
+    clean_payload = sanitize_for_json(serializable_data)
+    meta_summary = persistence.build_session_metadata(clean_payload, kpi_extractor=_extract_report_kpis)
+    _SESSION_INDEX[session_id] = meta_summary
+    disk_ok = False
     try:
         with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump(sanitize_for_json(serializable_data), f, separators=(',', ':'), allow_nan=False)
+            json.dump(clean_payload, f, separators=(',', ':'), allow_nan=False)
         os.replace(tmp_file, target_file)
-        return True
+        disk_ok = True
     except Exception as e:
         print(f"Warning: failed to write session.json for {session_id}: {e}")
         try:
@@ -809,7 +832,10 @@ def _write_session_json(session_id: str, sess_dir: Path, session: Dict[str, Any]
                 tmp_file.unlink()
         except OSError:
             pass
-        return False
+    db_ok = False
+    if persistence.is_postgres_enabled():
+        db_ok = persistence.save_session_record(session_id, meta_summary, clean_payload)
+    return disk_ok or db_ok
 
 
 def persist_audit_session(session_id: str, overwrite_csvs: bool = False) -> None:
@@ -888,6 +914,67 @@ def persist_audit_session(session_id: str, overwrite_csvs: bool = False) -> None
     _write_session_json(session_id, sess_dir, session)
 
 
+def _install_session_from_dict(data: Dict[str, Any], item: Optional[Path] = None) -> Optional[str]:
+    sid = data.get("id")
+    if not sid or not _is_valid_session_id(sid):
+        return None
+    if sid in _AUDIT_SESSIONS:
+        return sid
+
+    real_csv = (item / "real.csv") if item is not None else None
+    synth_csv = (item / "synth.csv") if item is not None else None
+    harm_real_csv = (item / "harmonized_real.csv") if item is not None else None
+    harm_synth_csv = (item / "harmonized_synth.csv") if item is not None else None
+
+    _AUDIT_SESSIONS[sid] = {
+        "id": sid,
+        "name": data.get("name", sid),
+        "domain": data.get("domain", "General"),
+        "type": "custom",
+        "status": data.get("status", "completed"),
+        "lifecycle_state": data.get("lifecycle_state", "COMPLETED"),
+        "overall_status": data.get("overall_status"),
+        "created_at": data.get("created_at"),
+        "validation_timestamp": data.get("validation_timestamp"),
+        "harmonization_timestamp": data.get("harmonization_timestamp"),
+        "real_csv_path": str(real_csv) if (real_csv and real_csv.exists()) else None,
+        "synth_csv_path": str(synth_csv) if (synth_csv and synth_csv.exists()) else None,
+        "harmonized_real_csv_path": str(harm_real_csv) if (harm_real_csv and harm_real_csv.exists()) else None,
+        "harmonized_synth_csv_path": str(harm_synth_csv) if (harm_synth_csv and harm_synth_csv.exists()) else None,
+        "real_df": None,
+        "synth_df": None,
+        "harmonized_real_df": None,
+        "harmonized_synth_df": None,
+        "real_filename": data.get("real_filename", "real.csv"),
+        "synth_filename": data.get("synth_filename", "synth.csv"),
+        "source_info": data.get("source_info"),
+        "is_holdout_established": data.get("is_holdout_established", False),
+        "dataset_version": data.get("dataset_version", 1),
+        "column_mapping": data.get("column_mapping", {}),
+        "excluded_columns": data.get("excluded_columns", []),
+        "type_conversions": data.get("type_conversions", {}),
+        "sentinel_tokens": data.get("sentinel_tokens", []),
+        "real_row_count": data.get("real_row_count"),
+        "synth_row_count": data.get("synth_row_count"),
+        "validation_report": data.get("validation_report"),
+        "real_profile": data.get("real_profile"),
+        "synth_profile": data.get("synth_profile"),
+        "compatibility": data.get("compatibility"),
+        "schema_comparison": data.get("schema_comparison") or [],
+        "primary_report": data.get("primary_report"),
+        "global_fidelity_cache": data.get("global_fidelity_cache"),
+        "local_reality_coverage_cache": data.get("local_reality_coverage_cache"),
+        "gap_quantification_cache": data.get("gap_quantification_cache"),
+        "utility_results": data.get("utility_results"),
+        "progress": data.get("progress"),
+        "duration_seconds": data.get("duration_seconds"),
+        "error_message": data.get("error_message"),
+        "config": data.get("config", {}),
+    }
+    _SESSION_INDEX[sid] = persistence.build_session_metadata(data, kpi_extractor=_extract_report_kpis)
+    return sid
+
+
 def _load_single_session_from_disk(item: Path) -> Optional[str]:
     session_file = item / "session.json"
     if not session_file.exists():
@@ -895,102 +982,103 @@ def _load_single_session_from_disk(item: Path) -> Optional[str]:
     try:
         with open(session_file, "r", encoding="utf-8") as f:
             data = json.load(f)
-
-        sid = data.get("id")
-        if not sid or not _is_valid_session_id(sid) or sid in _AUDIT_SESSIONS:
-            return sid if (sid and _is_valid_session_id(sid)) else None
-
-        real_csv = item / "real.csv"
-        synth_csv = item / "synth.csv"
-        harm_real_csv = item / "harmonized_real.csv"
-        harm_synth_csv = item / "harmonized_synth.csv"
-
-        _AUDIT_SESSIONS[sid] = {
-            "id": sid,
-            "name": data.get("name", sid),
-            "domain": data.get("domain", "General"),
-            "type": "custom",
-            "status": data.get("status", "completed"),
-            "lifecycle_state": data.get("lifecycle_state", "COMPLETED"),
-            "overall_status": data.get("overall_status"),
-            "created_at": data.get("created_at"),
-            "validation_timestamp": data.get("validation_timestamp"),
-            "harmonization_timestamp": data.get("harmonization_timestamp"),
-            "real_csv_path": str(real_csv) if real_csv.exists() else None,
-            "synth_csv_path": str(synth_csv) if synth_csv.exists() else None,
-            "harmonized_real_csv_path": str(harm_real_csv) if harm_real_csv.exists() else None,
-            "harmonized_synth_csv_path": str(harm_synth_csv) if harm_synth_csv.exists() else None,
-            "real_df": None,
-            "synth_df": None,
-            "harmonized_real_df": None,
-            "harmonized_synth_df": None,
-            "real_filename": data.get("real_filename", "real.csv"),
-            "synth_filename": data.get("synth_filename", "synth.csv"),
-            "source_info": data.get("source_info"),
-            "is_holdout_established": data.get("is_holdout_established", False),
-            "dataset_version": data.get("dataset_version", 1),
-            "column_mapping": data.get("column_mapping", {}),
-            "excluded_columns": data.get("excluded_columns", []),
-            "type_conversions": data.get("type_conversions", {}),
-            "sentinel_tokens": data.get("sentinel_tokens", []),
-            "real_row_count": data.get("real_row_count"),
-            "synth_row_count": data.get("synth_row_count"),
-            "validation_report": data.get("validation_report"),
-            "real_profile": data.get("real_profile"),
-            "synth_profile": data.get("synth_profile"),
-            "compatibility": data.get("compatibility"),
-            "schema_comparison": data.get("schema_comparison") or [],
-            "primary_report": data.get("primary_report"),
-            "global_fidelity_cache": data.get("global_fidelity_cache"),
-            "local_reality_coverage_cache": data.get("local_reality_coverage_cache"),
-            "gap_quantification_cache": data.get("gap_quantification_cache"),
-            "utility_results": data.get("utility_results"),
-            "progress": data.get("progress"),
-            "duration_seconds": data.get("duration_seconds"),
-            "error_message": data.get("error_message"),
-            "config": data.get("config", {}),
-        }
-        return sid
+        return _install_session_from_dict(data, item=item)
     except Exception as e:
         print(f"Warning: could not restore persisted session from {item}: {e}")
         return None
 
 
+def _index_single_session_metadata_from_disk(item: Path) -> Optional[str]:
+    """Read compact metadata into _SESSION_INDEX without keeping heavy report payloads in RAM."""
+    session_file = item / "session.json"
+    if not session_file.exists():
+        return None
+    try:
+        with open(session_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        sid = data.get("id")
+        if not sid or not _is_valid_session_id(sid):
+            return None
+        _SESSION_INDEX[sid] = persistence.build_session_metadata(data, kpi_extractor=_extract_report_kpis)
+        return sid
+    except Exception as e:
+        print(f"Warning: could not index session metadata from {item}: {e}")
+        return None
+
+
+def _restore_session_from_storage(session_id: str) -> bool:
+    """Lazily restore a persisted session from local disk or durable PostgreSQL into _AUDIT_SESSIONS."""
+    if not session_id or not _is_valid_session_id(session_id):
+        return False
+    if session_id in _AUDIT_SESSIONS:
+        return True
+    sess_dir = _resolve_session_dir(session_id)
+    if sess_dir is not None and sess_dir.is_dir() and (sess_dir / "session.json").exists():
+        if _load_single_session_from_disk(sess_dir) is not None:
+            return True
+    if persistence.is_postgres_enabled():
+        payload = persistence.load_session_payload(session_id)
+        if isinstance(payload, dict):
+            restored = _install_session_from_dict(payload, item=sess_dir)
+            if restored is not None:
+                # Best-effort warm local session.json cache
+                if sess_dir is not None:
+                    try:
+                        sess_dir.mkdir(parents=True, exist_ok=True)
+                        tmp_f = sess_dir / "session.json.tmp"
+                        with open(tmp_f, "w", encoding="utf-8") as f:
+                            json.dump(payload, f, separators=(",", ":"), allow_nan=False)
+                        os.replace(tmp_f, sess_dir / "session.json")
+                    except OSError:
+                        pass
+                return True
+    return False
+
+
 def load_persisted_audit_sessions(max_recent: int = 3) -> None:
-    """Load the most recent completed or validated custom audit sessions from disk."""
+    """Load newest custom sessions into memory and index all recent persisted metadata (disk + Postgres)."""
     global _AUDIT_SESSIONS
     history_dir = get_history_dir()
-    if not history_dir.exists():
-        return
+    if history_dir.exists():
+        session_dirs = [p for p in history_dir.iterdir() if p.is_dir() and (p / "session.json").exists()]
+        session_dirs.sort(key=lambda p: (p / "session.json").stat().st_mtime, reverse=True)
 
-    session_dirs = [p for p in history_dir.iterdir() if p.is_dir() and (p / "session.json").exists()]
-    session_dirs.sort(key=lambda p: (p / "session.json").stat().st_mtime, reverse=True)
+        for item in session_dirs[:max_recent]:
+            _load_single_session_from_disk(item)
 
-    for item in session_dirs[:max_recent]:
-        _load_single_session_from_disk(item)
+        max_idx = max(max_recent, _get_max_history_index())
+        for item in session_dirs[max_recent:max_idx]:
+            if item.name not in _SESSION_INDEX and item.name not in _AUDIT_SESSIONS:
+                _index_single_session_metadata_from_disk(item)
+
+    if persistence.is_postgres_enabled():
+        for meta in persistence.list_session_metadata(limit=200):
+            sid = str(meta.get("id") or meta.get("session_id") or "")
+            if sid and _is_valid_session_id(sid):
+                _SESSION_INDEX[sid] = meta
 
 
-# Initialize benchmark session and load persisted history
-init_benchmark_session()
-load_persisted_audit_sessions()
+# (init_benchmark_session and load_persisted_audit_sessions execute after _extract_report_kpis is defined)
 
 
 def get_active_session_id() -> Optional[str]:
     """Return ID of currently active audit session, or None if in clean initial state."""
     global _ACTIVE_SESSION_ID
     if _ACTIVE_SESSION_ID is not None and _ACTIVE_SESSION_ID not in _AUDIT_SESSIONS:
-        _ACTIVE_SESSION_ID = None
+        if not _restore_session_from_storage(_ACTIVE_SESSION_ID):
+            _ACTIVE_SESSION_ID = None
     return _ACTIVE_SESSION_ID
 
 
 def set_active_session_id(session_id: Optional[str]) -> bool:
-    """Set the active audit session. Passing None, empty, or 'none' clears active session."""
+    """Set the active audit session, lazily restoring from disk/Postgres if needed."""
     global _ACTIVE_SESSION_ID
     if session_id is None or str(session_id).strip().lower() in ["", "none", "null", "reset", "clear"]:
         _ACTIVE_SESSION_ID = None
         return True
-    if session_id in _AUDIT_SESSIONS:
-        _ACTIVE_SESSION_ID = session_id
+    sid = str(session_id).strip()
+    if sid in _AUDIT_SESSIONS or _restore_session_from_storage(sid):
+        _ACTIVE_SESSION_ID = sid
         return True
     return False
 
@@ -1051,6 +1139,11 @@ def _extract_report_kpis(rep: Dict[str, Any]) -> Dict[str, int]:
         "confirmed_defects_count": confirmed_defects_v,
         "total_candidates": total_v,
     }
+
+
+# Initialize benchmark session and load persisted history (after _extract_report_kpis is defined)
+init_benchmark_session()
+load_persisted_audit_sessions()
 
 
 def get_target_column_info(session_id: Optional[str], column: str) -> Dict[str, Any]:
@@ -1176,6 +1269,16 @@ def get_audit_sessions_list() -> List[Dict[str, Any]]:
             "is_active": sid == active_id,
             "is_holdout_established": s.get("is_holdout_established", False),
         })
+    # Include indexed persisted sessions (disk or Postgres) not currently loaded in RAM
+    seen_sids = {item["id"] for item in sessions}
+    for sid, meta in _SESSION_INDEX.items():
+        if sid in seen_sids:
+            continue
+        entry = dict(meta)
+        entry["id"] = sid
+        entry["session_id"] = sid
+        entry["is_active"] = sid == active_id
+        sessions.append(entry)
     return sessions
 
 
@@ -1235,12 +1338,10 @@ def get_session(session_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
 
     import time as _t_acc
 
-    # 1. Ensure metadata exists on disk -> memory and check if any reload is needed
+    # 1. Ensure metadata exists on disk or durable DB -> memory and check if any reload is needed
     with _SESSION_LOCK:
         if sid not in _AUDIT_SESSIONS:
-            sess_dir = _resolve_session_dir(sid)
-            if sess_dir is not None and sess_dir.is_dir() and (sess_dir / "session.json").exists():
-                _load_single_session_from_disk(sess_dir)
+            _restore_session_from_storage(sid)
 
         if sid not in _AUDIT_SESSIONS:
             return None
