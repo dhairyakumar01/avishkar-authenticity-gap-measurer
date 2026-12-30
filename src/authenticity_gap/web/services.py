@@ -3003,6 +3003,7 @@ def _run_utility_evaluation(
             "authoritative_engine": "Module4Evaluator",
             "target_column": target_column,
             "positive_class": str(pos_label),
+            "positive_label": str(pos_label),
             "positive_label_selection_note": pos_label_note,
             "classifier_family": canon_family,
             "evaluation_seeds": [int(random_state)],
@@ -3195,11 +3196,11 @@ def _format_global_fidelity_dict(rep: Any, session: Optional[Dict[str, Any]] = N
         for idx, am in enumerate(rep.association_metrics, start=1):
             col1 = getattr(am, "column_a", getattr(am, "column1", ""))
             col2 = getattr(am, "column_b", getattr(am, "column2", ""))
-            r_val = round(float(am.real_value), 2) if am.real_value is not None else None
-            s_val = round(float(am.synthetic_value), 2) if am.synthetic_value is not None else None
+            r_val = round(float(am.real_value), 4) if am.real_value is not None else None
+            s_val = round(float(am.synthetic_value), 4) if am.synthetic_value is not None else None
             
-            signed_diff = round(float(am.synthetic_value - am.real_value), 2) if (am.real_value is not None and am.synthetic_value is not None) else None
-            abs_diff = round(float(abs(am.synthetic_value - am.real_value)), 2) if signed_diff is not None else None
+            signed_diff = round(float(am.synthetic_value - am.real_value), 4) if (am.real_value is not None and am.synthetic_value is not None) else None
+            abs_diff = round(float(abs(am.synthetic_value - am.real_value)), 4) if signed_diff is not None else None
             
             # Metric labels and descriptions
             m_type = getattr(am, "metric_type", "pearson_correlation")
@@ -3351,6 +3352,11 @@ def _format_global_fidelity_dict(rep: Any, session: Optional[Dict[str, Any]] = N
         "sentinel_analysis": sentinel_info,
         "global_fidelity_index": gfi,
         "summary_statistics": sum_stats,
+        "reference_row_count": getattr(rep, "reference_row_count", None),
+        "synthetic_row_count": getattr(rep, "synthetic_row_count", None),
+        "comparison_sample_size": getattr(rep, "comparison_sample_size", None),
+        "equalized_sample_size": bool(getattr(rep, "equalized_sample_size", False)),
+        "warnings": list(getattr(rep, "warnings", []) or []),
         "max_missing_rate_diff": sum_stats.get("max_missing_rate_diff", gfi.get("max_missing_rate_diff")),
         "max_numerical_w_norm": sum_stats.get("max_numerical_normalized_wasserstein_distance", gfi.get("max_numerical_w_norm")),
         "max_categorical_tvd": sum_stats.get("max_categorical_tvd", gfi.get("max_categorical_tvd")),

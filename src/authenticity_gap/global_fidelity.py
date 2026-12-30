@@ -1288,7 +1288,7 @@ def compute_association_fidelity(
     synthetic_df: pd.DataFrame,
     numeric_columns: Sequence[str],
     categorical_columns: Sequence[str],
-    max_pairs: int = 50,
+    max_pairs: int = 200,
     max_categorical_cardinality: int = 30,
     precomputed_real_pearson: Optional[pd.DataFrame] = None,
     precomputed_synth_pearson: Optional[pd.DataFrame] = None,
@@ -1317,94 +1317,82 @@ def compute_association_fidelity(
         except Exception:
             corr_p_real, corr_s_real = None, None
 
+    # Build all numeric pair candidates and prioritize largest correlation shifts first
+    # so high-impact relationship collapses are never silently truncated when capped.
+    num_pair_candidates: List[Tuple[int, int, Optional[float], Optional[float], Optional[float], Optional[float], float]] = []
     for i in range(len(num_cols)):
         for j in range(i + 1, len(num_cols)):
-            if pair_count >= max_pairs:
-                break
             col_a = num_cols[i]
             col_b = num_cols[j]
-
-            # Pearson
+            r_corr = s_corr = r_spearman = s_spearman = None
+            diff_p = diff_s = None
             try:
-                if corr_p_real is not None and col_a in corr_p_real.columns and col_b in corr_p_real.columns:
-                    r_corr = float(corr_p_real.loc[col_a, col_b])
-                    s_corr = float(corr_p_syn.loc[col_a, col_b])
-                    r_corr = None if math.isnan(r_corr) else r_corr
-                    s_corr = None if math.isnan(s_corr) else s_corr
+                if corr_p_real is not None and corr_p_syn is not None and col_a in corr_p_real.columns and col_b in corr_p_real.columns:
+                    rp_v = float(corr_p_real.loc[col_a, col_b])
+                    sp_v = float(corr_p_syn.loc[col_a, col_b])
+                    r_corr = None if math.isnan(rp_v) else rp_v
+                    s_corr = None if math.isnan(sp_v) else sp_v
                 else:
                     r_clean = real_df[[col_a, col_b]].dropna()
                     s_clean = synthetic_df[[col_a, col_b]].dropna()
                     r_corr = float(r_clean[col_a].corr(r_clean[col_b], method="pearson")) if len(r_clean) > 2 else None
                     s_corr = float(s_clean[col_a].corr(s_clean[col_b], method="pearson")) if len(s_clean) > 2 else None
-
-                diff = abs(s_corr - r_corr) if (r_corr is not None and s_corr is not None) else None
-                results.append(
-                    AssociationMetricResult(
-                        column_a=col_a,
-                        column_b=col_b,
-                        metric_type="pearson_correlation",
-                        real_value=r_corr,
-                        synthetic_value=s_corr,
-                        absolute_difference=diff,
-                        sample_size=sample_size,
-                    )
-                )
-            except Exception as exc:
-                results.append(
-                    AssociationMetricResult(
-                        column_a=col_a,
-                        column_b=col_b,
-                        metric_type="pearson_correlation",
-                        real_value=None,
-                        synthetic_value=None,
-                        absolute_difference=None,
-                        sample_size=sample_size,
-                        warnings=[f"Failed to calculate Pearson correlation: {exc}"],
-                    )
-                )
-
-            # Spearman
+                diff_p = abs(s_corr - r_corr) if (r_corr is not None and s_corr is not None) else None
+            except Exception:
+                pass
             try:
-                if corr_s_real is not None and col_a in corr_s_real.columns and col_b in corr_s_real.columns:
-                    r_spearman = float(corr_s_real.loc[col_a, col_b])
-                    s_spearman = float(corr_s_syn.loc[col_a, col_b])
-                    r_spearman = None if math.isnan(r_spearman) else r_spearman
-                    s_spearman = None if math.isnan(s_spearman) else s_spearman
+                if corr_s_real is not None and corr_s_syn is not None and col_a in corr_s_real.columns and col_b in corr_s_real.columns:
+                    rs_v = float(corr_s_real.loc[col_a, col_b])
+                    ss_v = float(corr_s_syn.loc[col_a, col_b])
+                    r_spearman = None if math.isnan(rs_v) else rs_v
+                    s_spearman = None if math.isnan(ss_v) else ss_v
                 else:
                     r_clean = real_df[[col_a, col_b]].dropna()
                     s_clean = synthetic_df[[col_a, col_b]].dropna()
                     r_spearman = float(r_clean[col_a].corr(r_clean[col_b], method="spearman")) if len(r_clean) > 2 else None
                     s_spearman = float(s_clean[col_a].corr(s_clean[col_b], method="spearman")) if len(s_clean) > 2 else None
-
                 diff_s = abs(s_spearman - r_spearman) if (r_spearman is not None and s_spearman is not None) else None
-                results.append(
-                    AssociationMetricResult(
-                        column_a=col_a,
-                        column_b=col_b,
-                        metric_type="spearman_correlation",
-                        real_value=r_spearman,
-                        synthetic_value=s_spearman,
-                        absolute_difference=diff_s,
-                        sample_size=sample_size,
-                    )
-                )
-            except Exception as exc:
-                results.append(
-                    AssociationMetricResult(
-                        column_a=col_a,
-                        column_b=col_b,
-                        metric_type="spearman_correlation",
-                        real_value=None,
-                        synthetic_value=None,
-                        absolute_difference=None,
-                        sample_size=sample_size,
-                        warnings=[f"Failed to calculate Spearman correlation: {exc}"],
-                    )
-                )
+            except Exception:
+                pass
+            rank_score = max(
+                diff_p if (diff_p is not None and math.isfinite(diff_p)) else -1.0,
+                diff_s if (diff_s is not None and math.isfinite(diff_s)) else -1.0,
+            )
+            num_pair_candidates.append((i, j, r_corr, s_corr, r_spearman, s_spearman, rank_score))
 
-            pair_count += 1
+    num_pair_candidates.sort(key=lambda item: (-item[6], item[0], item[1]))
+    selected_num_pairs = num_pair_candidates[:max_pairs]
 
-    # 2. Categorical Pairs: Cramér's V with pre-encoded categoricals
+    for i, j, r_corr, s_corr, r_spearman, s_spearman, _score in selected_num_pairs:
+        col_a = num_cols[i]
+        col_b = num_cols[j]
+        diff = abs(s_corr - r_corr) if (r_corr is not None and s_corr is not None) else None
+        results.append(
+            AssociationMetricResult(
+                column_a=col_a,
+                column_b=col_b,
+                metric_type="pearson_correlation",
+                real_value=r_corr,
+                synthetic_value=s_corr,
+                absolute_difference=diff,
+                sample_size=sample_size,
+            )
+        )
+        diff_s = abs(s_spearman - r_spearman) if (r_spearman is not None and s_spearman is not None) else None
+        results.append(
+            AssociationMetricResult(
+                column_a=col_a,
+                column_b=col_b,
+                metric_type="spearman_correlation",
+                real_value=r_spearman,
+                synthetic_value=s_spearman,
+                absolute_difference=diff_s,
+                sample_size=sample_size,
+            )
+        )
+        pair_count += 1
+
+    # 2. Categorical Pairs: Cramér's V with pre-encoded categoricals (independent budget)
     real_cats = {c: pd.Categorical(real_df[c]) for c in categorical_columns if c in real_df.columns}
     synth_cats = {c: pd.Categorical(synthetic_df[c]) for c in categorical_columns if c in synthetic_df.columns}
 
@@ -1415,9 +1403,10 @@ def compute_association_fidelity(
         and len(synth_cats[c].categories) <= max_categorical_cardinality
     ]
 
+    cat_pair_count = 0
     for i in range(len(cat_cols)):
         for j in range(i + 1, len(cat_cols)):
-            if pair_count >= max_pairs * 2:
+            if cat_pair_count >= max_pairs:
                 break
             col_a = cat_cols[i]
             col_b = cat_cols[j]
@@ -1473,7 +1462,7 @@ def compute_association_fidelity(
                     )
                 )
 
-            pair_count += 1
+            cat_pair_count += 1
 
     return results
 
@@ -1568,7 +1557,7 @@ def evaluate_global_fidelity(
     sample_size: Optional[int] = None,
     random_state: int = 42,
     sentinel_columns: Optional[Dict[str, Any]] = None,
-    max_association_pairs: int = 50,
+    max_association_pairs: int = 200,
     domain: Optional[str] = None,
 ) -> GlobalFidelityReport:
     """
@@ -1960,6 +1949,20 @@ def evaluate_global_fidelity(
             f"High-cardinality categorical/text column(s) detected ({', '.join(high_card_id_cols[:6])}). "
             "ID or free-text columns inflate TVD and can depress GFI even on real-vs-real baseline splits; "
             "consider excluding identifiers before fidelity comparison."
+        )
+
+    total_possible_num_pairs = len(num_cols) * (len(num_cols) - 1) // 2
+    reported_num_pairs = sum(1 for a in assoc_results if a.metric_type == "pearson_correlation")
+    if reported_num_pairs < total_possible_num_pairs:
+        report_warnings.append(
+            f"Pairwise numeric association reporting capped at top {reported_num_pairs} of "
+            f"{total_possible_num_pairs} pairs ranked by largest |ΔPearson|/|ΔSpearman| shift; "
+            f"GFI Frobenius correlation error uses all {total_possible_num_pairs} numeric pairs."
+        )
+    if is_equalized:
+        report_warnings.append(
+            f"Sample sizes equalized for Module 1 comparison: {n_comp:,} rows sampled per dataset "
+            f"(from {real_rows:,} reference and {syn_rows:,} synthetic rows; seed={random_state})."
         )
 
     return GlobalFidelityReport(

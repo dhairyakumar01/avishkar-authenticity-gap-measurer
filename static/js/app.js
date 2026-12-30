@@ -875,7 +875,7 @@ async function initProvenance() {
     State.sessions = sessionsData.sessions || [];
 
     // Restore session: URL ?session= always wins over localStorage
-    const { route: hashRoute, sessionId: urlSid } = _parseAppHash();
+    const { view: hashRoute, sessionId: urlSid } = _parseAppRoute();
     const savedSessionId = localStorage.getItem("activeSessionId");
     let activeId = sessionsData.active_session_id || null;
     const sidExists = (id) => id === "benchmark" || State.sessions.some((s) => (s.id === id || s.session_id === id));

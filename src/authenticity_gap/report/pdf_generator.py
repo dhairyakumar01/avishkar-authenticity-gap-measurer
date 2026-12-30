@@ -758,7 +758,13 @@ def _extract_m1(session: Dict[str, Any]) -> Dict[str, Any]:
         "combined_assoc_err": idx.get("combined_assoc_err"),
         "is_partial": bool(idx.get("is_partially_weighted")),
         "has_critical": bool((idx.get("critical_defects") or {}).get("has_critical_defects")),
+        "critical_defects": idx.get("critical_defects") or {},
         "max_missing_rate_diff": cache.get("max_missing_rate_diff"),
+        "equalized_sample_size": bool(cache.get("equalized_sample_size", False)),
+        "comparison_sample_size": cache.get("comparison_sample_size"),
+        "reference_row_count": cache.get("reference_row_count"),
+        "synthetic_row_count": cache.get("synthetic_row_count"),
+        "warnings": list(cache.get("warnings") or []),
         "ref_viols": int((idx.get("critical_defects") or {}).get("reference_integrity_violations_count") or (cache.get("domain_integrity") or {}).get("with_real_violations") or 0),
         "synth_viols": int((cache.get("domain_integrity") or {}).get("with_synthetic_violations") or 0),
         "num_count": cache.get("numerical_columns_count"),
@@ -942,6 +948,7 @@ def _extract_m4(session: Dict[str, Any]) -> Dict[str, Any]:
         "unadjusted_note": unadjusted_note,
         "uncertainty_note": ur.get("uncertainty_note"),
         "target": ur.get("target_column") or ("y" if is_bench else "outcome"),
+        "positive_label": ur.get("positive_class") or ur.get("positive_label"),
         "task_label": {"binary_classification": "Binary Classification", "multiclass_classification": "Multiclass Classification", "regression": "Regression"}.get(task, task.replace("_", " ").title()),
         "metrics": metrics,
         "test_n": test_n,
@@ -1179,10 +1186,10 @@ def generate_audit_pdf(session_data: Dict[str, Any]) -> io.BytesIO:
     story.append(HRFlowable(width="100%", thickness=1.2, color=FOREST, spaceAfter=14))
 
     meta_rows = [
-        [Paragraph("REPORT REFERENCE", st["meta_k"]), Paragraph("AUDIT DATE", st["meta_k"]), Paragraph("EVALUATION STATUS", st["meta_k"])],
-        [Paragraph(_esc(report_id), st["meta_v"]), Paragraph(_esc(audit_date), st["meta_v"]), Paragraph(f"<b>{_esc(eval_status)}</b>", st["meta_v"])],
+        [Paragraph("REPORT REFERENCE / AUDIT ID", st["meta_k"]), Paragraph("AUDIT DATE", st["meta_k"]), Paragraph("EVALUATION STATUS", st["meta_k"])],
+        [Paragraph(f"{_esc(report_id)}<br/><font size='7' color='#5a6b62'>ID: {_esc(session_id)}</font>", st["meta_v"]), Paragraph(_esc(audit_date), st["meta_v"]), Paragraph(f"<b>{_esc(eval_status)}</b>", st["meta_v"])],
         [Paragraph("REFERENCE DATASET", st["meta_k"]), Paragraph("EVALUATED (SYNTHETIC) DATASET", st["meta_k"]), Paragraph("DATA DOMAIN", st["meta_k"])],
-        [Paragraph(_esc(_clip(ds["real_name"], 34)), st["meta_v"]), Paragraph(_esc(_clip(ds["synth_name"], 34)), st["meta_v"]), Paragraph(_esc(domain_label), st["meta_v"])],
+        [Paragraph(_esc(_clip(ds["real_name"], 64)), st["meta_v"]), Paragraph(_esc(_clip(ds["synth_name"], 64)), st["meta_v"]), Paragraph(_esc(domain_label), st["meta_v"])],
     ]
     meta_tbl = Table(meta_rows, colWidths=[CONTENT_W * 0.34, CONTENT_W * 0.40, CONTENT_W * 0.26])
     meta_tbl.setStyle(TableStyle([
@@ -1210,8 +1217,8 @@ def generate_audit_pdf(session_data: Dict[str, Any]) -> io.BytesIO:
         )
     else:
         exec_parts.append(
-            f"This evaluation compared the synthetic dataset <i>{_esc(_clip(ds['synth_name'], 36))}</i> against the real-world reference dataset "
-            f"<i>{_esc(_clip(ds['real_name'], 36))}</i> across statistical similarity, subgroup representation, authenticity discrepancies, and predictive utility."
+            f"This evaluation compared the synthetic dataset <i>{_esc(_clip(ds['synth_name'], 72))}</i> against the real-world reference dataset "
+            f"<i>{_esc(_clip(ds['real_name'], 72))}</i> across statistical similarity, subgroup representation, authenticity discrepancies, and predictive utility."
         )
         if m1["available"] and _is_number(m1["score"]):
             b_lbl, _, _ = _m1_band(m1["score"])
@@ -1400,11 +1407,40 @@ def generate_audit_pdf(session_data: Dict[str, Any]) -> io.BytesIO:
         ))
         story.append(Spacer(1, 8))
 
+        if m1.get("equalized_sample_size") and _is_number(m1.get("comparison_sample_size")):
+            _n_eq = int(m1["comparison_sample_size"])
+            _n_r_orig = int(m1["reference_row_count"]) if _is_number(m1.get("reference_row_count")) else None
+            _n_s_orig = int(m1["synthetic_row_count"]) if _is_number(m1.get("synthetic_row_count")) else None
+            _orig_txt = f" (from {_n_r_orig:,} reference and {_n_s_orig:,} synthetic rows)" if (_n_r_orig and _n_s_orig) else ""
+            story.append(Paragraph(
+                f"<i>Sampling note:</i> Sample sizes were equalized to <b>{_n_eq:,} rows per dataset</b>{_orig_txt} for unbiased distributional and association comparisons.",
+                st["muted"],
+            ))
+            story.append(Spacer(1, 5))
+
         if m1.get("has_critical"):
-            md = m1.get("max_missing_rate_diff")
-            md_txt = f" Max missingness rate difference is <b>{float(md)*100:.1f}%</b> (excluded from GFI)." if _is_number(md) else ""
+            cd = m1.get("critical_defects") or {}
+            reasons = []
+            sev_nums = cd.get("severe_numerical_shifts") or []
+            sev_cats = cd.get("severe_categorical_shifts") or []
+            sev_rels = cd.get("severe_relationship_shifts") or []
+            miss_shifts = cd.get("missingness_shifts") or []
+            if sev_nums:
+                top_n = sev_nums[0]
+                reasons.append(f"severe numerical shift ({_esc(top_n.get('column', 'feature'))}, W<sub>1</sub>/std={_fmt_num(top_n.get('normalized_wasserstein_distance'), '.2f')})")
+            if sev_cats:
+                top_c = sev_cats[0]
+                reasons.append(f"severe categorical shift ({_esc(top_c.get('column', 'feature'))}, TVD={_fmt_num(top_c.get('tvd'), '.2f')})")
+            if sev_rels:
+                top_r = sev_rels[0]
+                reasons.append(f"severe relationship shift ({_esc(top_r.get('pair', 'pair'))}, |&#916;|={_fmt_num(top_r.get('absolute_difference'), '.3f')})")
+            if miss_shifts or (_is_number(m1.get("max_missing_rate_diff")) and float(m1["max_missing_rate_diff"]) >= 0.05):
+                reasons.append(f"missingness rate difference up to {float(m1.get('max_missing_rate_diff') or 0)*100:.1f}% (excluded from GFI)")
+            if int(m1.get("synth_viols") or 0) > 0:
+                reasons.append(f"{int(m1['synth_viols'])} domain integrity rule violation(s)")
+            detail_txt = "; ".join(reasons) if reasons else "one or more severe column, relationship, missingness, or integrity defects"
             story.append(_notice_box(
-                f"<b>Critical Defect Warning:</b> One or more severe data-integrity or missingness defects were detected.{md_txt} "
+                f"<b>Critical Defect Warning:</b> Detected {detail_txt}. "
                 "Do not read the composite GFI score alone as evidence of high fidelity.",
                 st, accent=AMBER, bg=AMBER_BG, border=AMBER_BORDER,
             ))
@@ -1651,9 +1687,15 @@ def generate_audit_pdf(session_data: Dict[str, Any]) -> io.BytesIO:
         ))
     else:
         lbl, _, col, bg = _m4_assessment(m4)
+        _pos_cls_note = (
+            f" (positive class: <b>{_esc(str(m4['positive_label']))}</b>)"
+            if m4.get("positive_label") is not None
+            else ""
+        )
         story.append(Paragraph(
             f"The predictive assessment compares a <b>{_esc(m4['model_family'])}</b> model trained on reference data with an identically configured model trained on synthetic data "
             f"for the <b>{_esc(m4['task_label'].lower())}</b> outcome <b>{_esc(m4['target'])}</b>"
+            f"{_pos_cls_note}"
             f"{' (<b>size-matched headline comparison</b>)' if m4.get('is_size_matched') else ''}. "
             f"Both models were evaluated on the exact same held-out real test set of <b>{_fmt_int(m4['test_n'], 'an unrecorded number of')}</b> records.",
             st["body"],

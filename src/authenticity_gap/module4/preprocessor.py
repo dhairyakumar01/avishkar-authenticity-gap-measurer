@@ -49,7 +49,7 @@ class IndependentDataPreprocessor:
         cat_cols = []
         for col in predictor_columns:
             if col in df.columns:
-                if pd.api.types.is_numeric_dtype(df[col]):
+                if pd.api.types.is_numeric_dtype(df[col]) and not pd.api.types.is_bool_dtype(df[col]):
                     num_cols.append(col)
                 else:
                     cat_cols.append(col)
